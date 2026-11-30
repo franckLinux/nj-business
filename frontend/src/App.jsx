@@ -74,6 +74,7 @@ import { EtatTiersPage, TiersFichePage, TiersListePage } from '@/pages/finance/T
 import { AchatFichePage, AchatSaisiePage, AchatsListePage, EcheancierPage } from '@/pages/finance/AchatsPages';
 import { ImmobilisationsPage, ImmoSaisiePage, ImmoFichePage, TableauImmosPage } from '@/pages/finance/ImmobilisationsPages';
 import { MissionsPage, MissionSaisiePage, MissionFichePage } from '@/pages/finance/MissionsPages';
+import ImpotsPage from '@/pages/finance/ImpotsPage';
 import { TableauControlesPage, ReglementsRecusPage } from '@/pages/finance/ControlesPages';
 import LectureFacturesPage from '@/pages/finance/LectureFacturesPage';
 import OffreFournisseurPage from '@/pages/OffreFournisseurPage';
@@ -363,6 +364,7 @@ function AuthenticatedApp() {
         <Route path="finance/missions/nouvelle"      element={<Autorise code={PAGE_PERMS['/finance/missions/nouvelle']}><MissionSaisiePage key="mn" /></Autorise>} />
         <Route path="finance/missions/:id/modifier"  element={<Autorise code={PAGE_PERMS['/finance/missions/nouvelle']}><MissionSaisiePage key="mm" /></Autorise>} />
         <Route path="finance/missions/:id"           element={<Autorise code={PAGE_PERMS['/finance/missions']}><MissionFichePage /></Autorise>} />
+        <Route path="finance/impots"                 element={<Autorise code={PAGE_PERMS['/finance/impots']}><ImpotsPage /></Autorise>} />
         <Route path="finance/controles"              element={<Autorise code={PAGE_PERMS['/finance/controles']}><TableauControlesPage /></Autorise>} />
         <Route path="finance/ventes/:id/modifier"    element={<Autorise code={PAGE_PERMS['/finance/ventes/nouvelle']}><AchatSaisiePage key="vm" sens="client" /></Autorise>} />
         <Route path="finance/ventes/:id"             element={<Autorise code={PAGE_PERMS['/finance/ventes']}><AchatFichePage key="vf" sens="client" /></Autorise>} />

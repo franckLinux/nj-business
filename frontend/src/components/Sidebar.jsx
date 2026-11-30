@@ -103,7 +103,7 @@ export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open 
         {!sansClient && (<>
         <div className="nav-sep" />
 
-        {/* 1. ACHATS (F6, 080 ; menu allégé le 30/11/2026, décision de Franck) : le tableau des achats
+        {/* 3. ACHATS (F6, 080 ; menu allégé le 30/11/2026, décision de Franck) : le tableau des achats
             porte les onglets par type (marchandises, autres achats et charges, immobilisations) ;
             nouvelle facture, import et lecture automatique, échéancier, dettes. */}
         {voit('/finance/achats') && (
@@ -141,7 +141,43 @@ export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open 
         </NavGroup>
         )}
 
-        {/* Activités et projets réservés aux ONG / associations (décision du 25/11/2026) :
+        {/* 4. FACTURATION (F8, 081 ; menu allégé le 30/11/2026, décision de Franck) : le tableau de
+            facturation porte les onglets proformas, factures définitives, avoirs et états ; la proforma
+            se crée depuis le tableau. Le paiement par caisse se fait depuis la facture. */}
+        {voit('/finance/ventes') && (
+        <NavGroup
+          name="ventes"
+          label="Facturation"
+          icon={<svg viewBox="0 0 24 24"><line x1="12" y1="1" x2="12" y2="23" /><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" /></svg>}
+        >
+          <NavLink to="/finance/ventes" className={() => subClass({ isActive: location.pathname === '/finance/ventes' || /^\/finance\/ventes\/\d+/.test(location.pathname) })}>
+            <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="8" y1="13" x2="16" y2="13" /><line x1="8" y1="17" x2="13" y2="17" /></svg>
+            Tableau de facturation
+          </NavLink>
+          {can('finance.ventes.facturer') && (
+          <NavLink to="/finance/ventes/nouvelle" className={() => subClass({ isActive: location.pathname === '/finance/ventes/nouvelle' })}>
+            <svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
+            Nouvelle facture
+          </NavLink>
+          )}
+          <NavLink to="/finance/ventes/echeancier" className={subClass}>
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" /><line x1="16" y1="2" x2="16" y2="6" /><line x1="8" y1="2" x2="8" y2="6" /><line x1="3" y1="10" x2="21" y2="10" /></svg>
+            Échéancier clients
+          </NavLink>
+          {voit('/finance/creances') && (
+          <NavLink to="/finance/creances" className={subClass}>
+            <svg viewBox="0 0 24 24"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18" /><polyline points="17 6 23 6 23 12" /></svg>
+            Créances clients
+          </NavLink>
+          )}
+          <NavLink to="/finance/ventes/reglements-recus" className={subClass}>
+            <svg viewBox="0 0 24 24"><rect x="1" y="4" width="22" height="16" rx="2" /><line x1="1" y1="10" x2="23" y2="10" /></svg>
+            Règlements reçus
+          </NavLink>
+        </NavGroup>
+        )}
+
+        {/* 5. GESTION DES ACTIVITÉS — activités et projets réservés aux ONG / associations (décision du 25/11/2026) :
             une PME n'a pas la rubrique. */}
         {accesProjets?.ong && (accesProjets?.visible || voit('/activites') || voitOngletConfig(user, can, 'activites')) && (
         <NavGroup
@@ -186,7 +222,7 @@ export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open 
         </NavGroup>
         )}
 
-        {/* 3. MISSIONS (087, 27/11/2026) : PME et ONG. Ordre de mission approuvé par le directeur,
+        {/* 6. MISSIONS (087, 27/11/2026) : PME et ONG. Ordre de mission approuvé par le directeur,
             avance facultative, justification et régularisation. */}
         {voit('/finance/missions') && (
         <NavGroup
@@ -225,42 +261,7 @@ export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open 
         </NavGroup>
         )}
 
-        {/* 4. FACTURATION (F8, 081 ; menu allégé le 30/11/2026, décision de Franck) : le tableau de
-            facturation porte les onglets proformas, factures définitives, avoirs et états ; la proforma
-            se crée depuis le tableau. Le paiement par caisse se fait depuis la facture. */}
-        {voit('/finance/ventes') && (
-        <NavGroup
-          name="ventes"
-          label="Facturation"
-          icon={<svg viewBox="0 0 24 24"><line x1="12" y1="1" x2="12" y2="23" /><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" /></svg>}
-        >
-          <NavLink to="/finance/ventes" className={() => subClass({ isActive: location.pathname === '/finance/ventes' || /^\/finance\/ventes\/\d+/.test(location.pathname) })}>
-            <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="8" y1="13" x2="16" y2="13" /><line x1="8" y1="17" x2="13" y2="17" /></svg>
-            Tableau de facturation
-          </NavLink>
-          {can('finance.ventes.facturer') && (
-          <NavLink to="/finance/ventes/nouvelle" className={() => subClass({ isActive: location.pathname === '/finance/ventes/nouvelle' })}>
-            <svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
-            Nouvelle facture
-          </NavLink>
-          )}
-          <NavLink to="/finance/ventes/echeancier" className={subClass}>
-            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" /><line x1="16" y1="2" x2="16" y2="6" /><line x1="8" y1="2" x2="8" y2="6" /><line x1="3" y1="10" x2="21" y2="10" /></svg>
-            Échéancier clients
-          </NavLink>
-          {voit('/finance/creances') && (
-          <NavLink to="/finance/creances" className={subClass}>
-            <svg viewBox="0 0 24 24"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18" /><polyline points="17 6 23 6 23 12" /></svg>
-            Créances clients
-          </NavLink>
-          )}
-          <NavLink to="/finance/ventes/reglements-recus" className={subClass}>
-            <svg viewBox="0 0 24 24"><rect x="1" y="4" width="22" height="16" rx="2" /><line x1="1" y1="10" x2="23" y2="10" /></svg>
-            Règlements reçus
-          </NavLink>
-        </NavGroup>
-        )}
-
+        {/* 7. CAISSE PRO */}
         <NavGroup
           name="caisse"
           label="Caisse Pro"
@@ -343,13 +344,15 @@ export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open 
           )}
         </NavGroup>
 
-        {/* 6. INVENTAIRE (lot F10, 084) : tableau des immobilisations. Le stock reste dans NJ COMMERCIAL. */}
-        {voit('/finance/immobilisations') && (
+        {/* 8. INVENTAIRE (lot F10, 084 ; 30/11/2026) : immobilisations et solde physique de caisse
+            (arrêts et inventaires de caisse). Le stock reste dans NJ COMMERCIAL. */}
+        {(voit('/finance/immobilisations') || voit('/controle/arretes')) && (
         <NavGroup
           name="inventaire"
           label="Inventaire"
           icon={<svg viewBox="0 0 24 24"><path d="M3 21h18" /><path d="M5 21V7l7-4 7 4v14" /><path d="M9 21v-6h6v6" /></svg>}
         >
+          {voit('/finance/immobilisations') && (<>
           <NavLink to="/finance/immobilisations" end className={() => subClass({ isActive: /^\/finance\/immobilisations(\/(?!tableau).*)?$/.test(location.pathname) })}>
             <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><line x1="3" y1="10" x2="21" y2="10" /></svg>
             Immobilisations
@@ -358,10 +361,25 @@ export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open 
             <svg viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10" /><line x1="12" y1="20" x2="12" y2="4" /><line x1="6" y1="20" x2="6" y2="14" /></svg>
             Tableau des immobilisations
           </NavLink>
+          </>)}
+          {voit('/controle/arretes') && (
+          <NavLink to="/controle/arretes" className={subClass}>
+            <svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2" /><circle cx="12" cy="12" r="3" /></svg>
+            Solde physique de caisse
+          </NavLink>
+          )}
         </NavGroup>
         )}
 
-        {/* 7. CONTRÔLE : contrôles financiers et comptables existants, regroupés. */}
+        {/* 9. ÉTAT DES IMPÔTS PAYÉS (089, 30/11/2026) : registre rempli par le client. */}
+        {voit('/finance/impots') && (
+        <NavLink to="/finance/impots" className={navClass}>
+          <svg viewBox="0 0 24 24"><path d="M4 2h16v20l-3-2-3 2-3-2-3 2-3-2-1 .7z" /><line x1="8" y1="8" x2="16" y2="8" /><line x1="8" y1="12" x2="16" y2="12" /><line x1="8" y1="16" x2="12" y2="16" /></svg>
+          État des impôts payés
+        </NavLink>
+        )}
+
+        {/* 10. CONTRÔLE : contrôles financiers et comptables existants, regroupés. */}
         {(voit('/controle/passerelle') || voit('/controle/regularite') || voit('/controle/registre') || voit('/controle/arretes') || voit('/controle/ecarts')
           || can('finance.achats.valider') || can('finance.ventes.valider') || accesProjets?.visible || voit('/finance/controles')) && (
         <NavGroup
@@ -406,12 +424,6 @@ export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open 
             Factures clients à valider
           </NavLink>
           )}
-          {voit('/controle/arretes') && (
-          <NavLink to="/controle/arretes" className={subClass}>
-            <svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12" /></svg>
-            Arrêts de caisse et contrôles physiques
-          </NavLink>
-          )}
           {voit('/controle/ecarts') && (
           <NavLink to="/controle/ecarts" className={subClass}>
             <svg viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" /><line x1="12" y1="9" x2="12" y2="13" /><line x1="12" y1="17" x2="12.01" y2="17" /></svg>
@@ -439,7 +451,7 @@ export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open 
         </NavGroup>
         )}
 
-        {/* 8. REPORTING : états et rapports existants. Balance et grand livre : module NJ COMPTABILITÉ. */}
+        {/* 11. REPORTING : états et rapports existants. Balance et grand livre : module NJ COMPTABILITÉ. */}
         {(voit('/journaux-recap') || voit('/budget') || voit('/finance/creances') || voit('/finance/dettes')) && (
         <NavGroup
           name="reporting-etats"

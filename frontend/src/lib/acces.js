@@ -42,6 +42,7 @@ export const PAGE_PERMS = {
   // Missions (087) : PME et ONG.
   '/finance/missions':          { any: ['finance.missions.voir', 'finance.missions.demander'] },
   '/finance/missions/nouvelle': 'finance.missions.demander',
+  '/finance/impots':            { any: ['finance.impots.voir', 'finance.impots.saisir'] },
   // Tableau des contrôles (27/11/2026) : qui contrôle ou valide quelque chose.
   '/finance/controles': { any: ['controle.view', 'finance.achats.valider', 'finance.ventes.valider', 'journal.validate', 'justificatifs.valider', 'finance.missions.voir'] },
 };

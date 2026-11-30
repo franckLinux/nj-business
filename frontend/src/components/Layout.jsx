@@ -57,6 +57,7 @@ const TITLES = {
   '/finance/ventes/reglements-recus': 'Facturation — Règlements reçus',
   '/finance/missions': 'Missions',
   '/finance/missions/nouvelle': 'Missions — Nouvel ordre de mission',
+  '/finance/impots': 'État des impôts payés',
   '/finance/controles': 'Contrôle — Tableau des contrôles',
 };
 

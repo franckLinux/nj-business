@@ -73,6 +73,40 @@ router.post  ('/missions/:id/avance',          authGuard, tenantGuard, requirePe
 router.post  ('/missions/:id/complement',      authGuard, tenantGuard, requirePermission('journal.create'), mi.complement);
 router.post  ('/missions/:id/reliquat',        authGuard, tenantGuard, requirePermission('journal.create'), mi.reliquat);
 
+// État des impôts payés (089, 30/11/2026) : registre rempli par le client.
+const impots = require('../services/finance/impots.service');
+const IMPOTS = [authGuard, tenantGuard, requireAnyPermission('finance.impots.voir', 'finance.impots.saisir')];
+const repImpots = (nom, fn, statut = 200) => async (req, res) => {
+  try { res.status(statut).json(await fn(req)); } catch (err) {
+    if (err instanceof impots.ErreurImpots) return res.status(err.status).json({ error: err.message, code: err.code });
+    console.error(`[NJ FINANCE] impôts — ${nom} :`, err.message);
+    return res.status(500).json({ error: 'Erreur serveur.' });
+  }
+};
+router.get   ('/impots',                     ...IMPOTS, repImpots('état', impots.etat));
+router.get   ('/impots/mouvements',          ...IMPOTS, repImpots('mouvements', impots.mouvementsCandidats));
+router.post  ('/impots/paiements',           ...IMPOTS, repImpots('saisie', (req) => impots.enregistrer(req), 201));
+router.put   ('/impots/paiements/:id',       ...IMPOTS, repImpots('modification', (req) => impots.enregistrer(req, req.params.id)));
+router.delete('/impots/paiements/:id',       ...IMPOTS, repImpots('retrait', (req) => impots.supprimer(req, req.params.id)));
+router.post  ('/impots/types',               ...IMPOTS, repImpots('type', (req) => impots.enregistrerType(req), 201));
+router.put   ('/impots/types/:id',           ...IMPOTS, repImpots('type', (req) => impots.enregistrerType(req, req.params.id)));
+router.get   ('/impots/paiements/:id/piece', ...IMPOTS, async (req, res) => {
+  try {
+    const f = await impots.piece(req, req.params.id);
+    res.setHeader('Content-Type', f.mime);
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(f.nom)}`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    require('fs').createReadStream(f.chemin)
+      .on('error', (e) => { console.error('[NJ FINANCE] quittance :', e.message); if (!res.headersSent) res.status(500).end(); else res.destroy(); })
+      .pipe(res);
+  } catch (err) {
+    if (err instanceof impots.ErreurImpots) return res.status(err.status).json({ error: err.message, code: err.code });
+    console.error('[NJ FINANCE] quittance :', err.message);
+    return res.status(500).json({ error: 'Erreur serveur.' });
+  }
+});
+
 // Lot F10 : tableau des immobilisations.
 const VOIR_IMMOS = P('finance.immos.voir');
 const GERER_IMMOS = P('finance.immos.gerer');
