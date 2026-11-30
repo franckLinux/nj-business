@@ -95,7 +95,7 @@ export default function FacturationTab({ perimetre = 'ventes' }) {
         </div>
 
         {section === 'categories' && <>
-          <div className="fin-section-tete"><p>{achats ? 'Nature comptable : marchandises (60), autres achats et charges (classe 6), services extérieurs (61 à 63) ou immobilisations (classe 2, contrepartie 481).'
+          <div className="fin-section-tete"><p>{achats ? 'Nature comptable : marchandises (60), autres achats et charges (classe 6), services extérieurs (61 à 63) ou immobilisations (classe 2, contrepartie 481). « Modifier » change le compte comptable d\'un type : il vaut pour les factures saisies ensuite ; les factures déjà enregistrées gardent leurs comptes.'
             : 'Une facture de vente porte une catégorie de produits : elle donne le compte de produit par défaut.'}</p>
             {gere && <div className="cm-actions">
               {!achats && <button type="button" className="cm-btn cm-secondaire" onClick={() => ouvrir('categories', { sens: 'produit', code: '', libelle: '', compte_defaut: '', actif: true })}>+ Catégorie de produits</button>}
@@ -105,13 +105,15 @@ export default function FacturationTab({ perimetre = 'ventes' }) {
             <div key={s} className="cm-table-wrap" style={{ marginBottom: 14 }}>
               <table className="cm-table fin-table">
                 <thead><tr><th>Code</th><th>Libellé</th>{s === 'charge' && <th>Nature comptable</th>}<th>Compte par défaut</th>
-                  {s === 'charge' && <th>Onglet</th>}{s === 'charge' && <th className="fin-num">Ordre</th>}<th>État</th></tr></thead>
+                  {s === 'charge' && <th>Onglet</th>}{s === 'charge' && <th className="fin-num">Ordre</th>}<th>État</th>{gere && <th aria-label="Actions" />}</tr></thead>
                 <tbody>
                   {d.categories.filter((c) => c.sens === s).sort((a, b) => (a.ordre - b.ordre) || a.libelle.localeCompare(b.libelle)).map((c) => (
                     <tr key={c.id} {...ligne('categories', c)}><td className="fin-mono">{c.code}</td><td>{c.libelle}</td>
                       {s === 'charge' && <td>{d.types_achat[c.type_achat]}</td>}<td><Compte c={c.compte_defaut} /></td>
                       {s === 'charge' && <td>{c.onglet ? 'Oui' : <span className="cm-sous">Non</span>}</td>}{s === 'charge' && <td className="fin-num">{c.ordre}</td>}
-                      <td><Etat actif={c.actif} /></td></tr>
+                      <td><Etat actif={c.actif} /></td>
+                      {gere && <td><button type="button" className="cm-btn cm-secondaire cm-petit" title="Modifier le compte comptable, la nature, le libellé…"
+                        onClick={(e) => { e.stopPropagation(); ouvrir('categories', c); }}>✏️ Modifier</button></td>}</tr>
                   ))}
                   {!d.categories.some((c) => c.sens === s) && <tr><td colSpan={7} className="cm-sous">{achats ? 'Aucun type d\'achat : « Créer le paramétrage standard » propose les types usuels.' : 'Aucune catégorie.'}</td></tr>}
                 </tbody>
