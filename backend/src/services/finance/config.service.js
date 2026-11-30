@@ -88,7 +88,12 @@ const premierDetail = async (tenantId, racine, transaction) => {
 };
 
 // ── Lecture ─────────────────────────────────────────────────────────────────
-const TYPES_ACHAT = { marchandises: 'Achats de marchandises', autres: 'Autres achats et charges', immobilisation: 'Achats d\'immobilisations' };
+// Natures comptables des types d'achat (088 : services extérieurs ajoutés à la demande de Franck).
+const TYPES_ACHAT = {
+  marchandises: 'Achats de marchandises (60)', autres: 'Autres achats et charges (classe 6)',
+  services: 'Services extérieurs (61 à 63)', immobilisation: 'Immobilisations (classe 2)',
+};
+const RACINES_ACHAT = { marchandises: ['60'], autres: ['6'], services: ['61', '62', '63'], immobilisation: ['2'] };
 const DOCUMENTS = {
   facture_client: { libelle: 'Factures clients', prefixe: 'FAC' },
   avoir_client: { libelle: 'Avoirs clients', prefixe: 'AVC' },
@@ -152,11 +157,12 @@ const enregistrerCategorie = ({ tenantId, userId, id, body: b }) => enTransactio
   if (!sens) throw new ErreurConfig(400, 'Précisez s\'il s\'agit d\'une catégorie de charges ou de produits.');
   const typeAchat = sens === 'charge' ? b.type_achat : null;
   if (sens === 'charge' && !TYPES_ACHAT[typeAchat]) throw new ErreurConfig(400, 'Type d\'achat invalide.');
-  const prefixes = sens === 'produit' ? ['7'] : typeAchat === 'marchandises' ? ['60'] : typeAchat === 'immobilisation' ? ['2'] : ['6'];
+  const prefixes = sens === 'produit' ? ['7'] : RACINES_ACHAT[typeAchat];
   const champs = {
     code: code(b.code, /^[A-Z0-9_]{1,16}$/, 'Code'), libelle: txt(b.libelle, 120, 'Libellé', { obligatoire: true }), sens, type_achat: typeAchat,
     compte_defaut: await compte(tenantId, b.compte_defaut, { quoi: 'Compte par défaut', prefixes, obligatoire: true }, transaction),
     actif: actif(b), ordre: Number.isInteger(Number(b.ordre)) ? Number(b.ordre) : 0,
+    onglet: sens === 'charge' && (b.onglet === undefined ? true : Boolean(b.onglet)),
   };
   return { id: await upsert(transaction, { table: 'fin_categories', tenantId, userId, id: idOuNull(id, 'Catégorie'), champs }) };
 });
@@ -282,7 +288,7 @@ const CATEGORIES_DEFAUT = [
   { code: 'PROD_ACC', libelle: 'Produits accessoires', sens: 'produit', racines: ['707'] },
   { code: 'ACH_MARCH', libelle: 'Achats de marchandises', sens: 'charge', type_achat: 'marchandises', racines: ['601'] },
   { code: 'FOURN', libelle: 'Fournitures et autres achats', sens: 'charge', type_achat: 'autres', racines: ['605', '604'] },
-  { code: 'SERV_EXT', libelle: 'Services extérieurs', sens: 'charge', type_achat: 'autres', racines: ['62', '63'] },
+  { code: 'SERV_EXT', libelle: 'Services extérieurs', sens: 'charge', type_achat: 'services', racines: ['62', '63'] },
   { code: 'IMMO_MAT', libelle: 'Matériel et mobilier', sens: 'charge', type_achat: 'immobilisation', racines: ['244', '24'] },
   { code: 'IMMO_TRANS', libelle: 'Matériel de transport', sens: 'charge', type_achat: 'immobilisation', racines: ['245'] },
 ];

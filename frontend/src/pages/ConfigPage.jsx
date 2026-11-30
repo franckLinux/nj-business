@@ -10,7 +10,7 @@ import PiecesTab from '@/components/config/PiecesTab';
 import RolesTab from '@/components/config/RolesTab';
 import ActivitesTab from '@/components/config/ActivitesTab';
 import ProjetsConfigTab from '@/components/config/ProjetsConfigTab';
-import FacturationTab from '@/pages/finance/FacturationTab';
+import FacturationTab, { AchatsConfigTab } from '@/pages/finance/FacturationTab';
 import { TiersListePage } from '@/pages/finance/TiersPages';
 import { voitOngletConfig } from '@/lib/acces';
 import { useContexteProjets } from '@/lib/projets';
@@ -51,6 +51,8 @@ const TABS = [
   { id: 'pieces', groupe: 'parametres', label: '📎 Pièces justificatives', Comp: PiecesTab },
   // NJ FINANCE F5 (079) : catégories, prestations, modes de règlement, taxes, numérotation.
   { id: 'facturation', groupe: 'parametres', label: '🧾 Facturation', Comp: FacturationTab },
+  // Types d'achat de l'entreprise (088, 30/11/2026) : onglets du Tableau des achats.
+  { id: 'achats', groupe: 'parametres', label: '🛒 Achats', Comp: AchatsConfigTab },
   { id: 'activites', groupe: 'parametres', label: '🎯 Activités / projets', Comp: ActivitesProjetsTab },
 ];
 

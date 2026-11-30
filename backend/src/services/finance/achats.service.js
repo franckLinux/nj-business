@@ -120,7 +120,8 @@ const SENS = {
 const sensDe = (s) => (s === 'client' ? 'client' : 'fournisseur');
 
 // Comptes autorisés selon le sens et le type d'achat de la catégorie.
-const PREFIXES = { marchandises: ['60'], autres: ['6'], immobilisation: ['2'] };
+// Services extérieurs (088) : le compte du type est en 61 à 63 ; une ligne peut porter un autre compte de charges.
+const PREFIXES = { marchandises: ['60'], autres: ['6'], services: ['6'], immobilisation: ['2'] };
 const verifierCompte = async (tenantId, compte, typeAchat, quoi, transaction, sens = 'fournisseur') => {
   const c = String(compte || '').trim();
   if (!c) throw new ErreurAchat(400, `${quoi} : compte manquant. Renseignez-le sur la ligne, la prestation, la famille ou la catégorie.`);
@@ -159,8 +160,8 @@ const referentiels = async (tenantId, sensBrut = 'fournisseur') => {
     Q(`SELECT t.id::text AS id, t.nom, t.nui, t.compte_tiers, t.type, coalesce(f.delai_paiement_jours, 30) AS delai
          FROM registre_tiers t LEFT JOIN fin_tiers f ON f.tiers_id = t.id
         WHERE t.tenant_id = :tenantId AND t.actif AND t.type IN (:types) ORDER BY lower(t.nom)`, { tenantId, types: P.typesTiers }),
-    Q(`SELECT id::text AS id, code, libelle, type_achat, compte_defaut FROM fin_categories
-        WHERE tenant_id = :tenantId AND sens = :cat AND actif ORDER BY ordre, code`, { tenantId, cat: P.categorie }),
+    Q(`SELECT id::text AS id, code, libelle, type_achat, compte_defaut, onglet, ordre FROM fin_categories
+        WHERE tenant_id = :tenantId AND sens = :cat AND actif ORDER BY ordre, libelle`, { tenantId, cat: P.categorie }),
     Q(`SELECT p.id::text AS id, p.code, p.libelle, p.unite, p.${P.colPrix} AS prix, p.taxe_id::text AS taxe_id,
               coalesce(nullif(p.${P.colCompte}, ''), nullif(f.${P.colCompte}, ''), '') AS compte
          FROM fin_prestations p LEFT JOIN fin_familles f ON f.id = p.famille_id
@@ -186,7 +187,8 @@ const SQL_FIN = `
          f.total_ht, f.total_taxes, f.total_ttc, f.statut, c.libelle AS categorie, f.facture_origine_id::text AS origine_id,
          CASE WHEN f.statut = 'validee' AND f.type = 'facture' THEN fin_facture_reste('fin', f.id) END AS reste,
          true AS impute, f.cree_le, c.type_achat, a.nom AS activite,
-         (SELECT string_agg(DISTINCT l.compte, ', ') FROM fin_facture_lignes l WHERE l.facture_id = f.id) AS comptes
+         (SELECT string_agg(DISTINCT l.compte, ', ') FROM fin_facture_lignes l WHERE l.facture_id = f.id) AS comptes,
+         c.id::text AS categorie_id
     FROM fin_factures f JOIN registre_tiers t ON t.id = f.tiers_id JOIN fin_categories c ON c.id = f.categorie_id
     LEFT JOIN activites a ON a.id = f.activite_id
    WHERE f.tenant_id = :tenantId AND f.sens = :sens`;
@@ -197,7 +199,7 @@ const SQL_COM = `
          CASE cf.statut WHEN 'valide' THEN 'validee' ELSE 'annulee' END, c.libelle, cf.facture_origine_id::text,
          CASE WHEN cf.statut = 'valide' AND cf.type = 'facture' THEN fin_facture_reste('com_ff', cf.id) END,
          i.id IS NOT NULL, cf.cree_le, coalesce(c.type_achat, 'marchandises'), a.nom,
-         coalesce(nullif(i.compte, ''), c.compte_defaut)
+         coalesce(nullif(i.compte, ''), c.compte_defaut), c.id::text
     FROM com_factures_fournisseurs cf JOIN registre_tiers t ON t.id = cf.fournisseur_id
     LEFT JOIN fin_imputations_externes i ON i.com_ff_id = cf.id LEFT JOIN fin_categories c ON c.id = i.categorie_id
     LEFT JOIN activites a ON a.id = i.activite_id
@@ -229,6 +231,8 @@ const lister = async (tenantId, q = {}, sensBrut = 'fournisseur') => {
   const liste = rows.filter((r) => (!q.tiers_id || r.tiers_id === String(q.tiers_id))
     && (!q.origine || r.origine === q.origine)
     && (!q.type || r.type_achat === q.type)
+    // Types d'achat configurés (088) : un onglet par catégorie marquée « onglet ».
+    && (!q.categorie || r.categorie_id === String(q.categorie))
     && (!q.du || r.date_facture >= q.du) && (!q.au || r.date_facture <= q.au)
     && (!rech || [r.numero, r.reference, r.tiers_nom, r.objet].some((v) => String(v || '').toLowerCase().includes(rech)))
     && (!filtre

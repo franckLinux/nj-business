@@ -119,6 +119,9 @@ test('Paramétrage par défaut : catégories, modes, TVA et comptes ; rejouable'
   assert.equal(cat('PRESTA').compte_defaut, '706');
   assert.equal(cat('ACH_MARCH').type_achat, 'marchandises');
   assert.equal(cat('IMMO_MAT').compte_defaut, '2441');
+  // 088 : services extérieurs, nature à part ; les types d'achat s'affichent en onglet par défaut.
+  assert.deepEqual([cat('SERV_EXT').type_achat, cat('SERV_EXT').onglet], ['services', true]);
+  assert.equal(e.data.types_achat.services, 'Services extérieurs (61 à 63)');
   const tva = e.data.taxes.find((t) => t.code === 'TVA');
   assert.equal(Number(tva.taux), 19.25);
   assert.deepEqual([tva.compte_collecte, tva.compte_deductible, tva.compte_deductible_immo], ['4431', '4452', '4451']);
@@ -198,4 +201,16 @@ test('Isolement entre clients', async () => {
   assert.equal(e.data.prestations.length, 0);
   const r = await appel('PUT', `/finance/config/prestations/${C.a.prestation}`, 'b', 'cpt', { code: 'Z', libelle: 'Z' });
   assert.equal(r.status, 404, r.message);
+});
+
+test('Types d\'achat (088) : services extérieurs en 61 à 63, onglet et ordre réglables', async () => {
+  let r = await appel('POST', '/finance/config/categories', 'a', 'cpt', { code: 'CARBU', libelle: 'Carburant', sens: 'charge', type_achat: 'services', compte_defaut: '6051' });
+  assert.equal(r.status, 400, 'un compte 605 n\'est pas un service extérieur');
+  r = await appel('POST', '/finance/config/categories', 'a', 'cpt', { code: 'LOYER', libelle: 'Loyers', sens: 'charge', type_achat: 'services', compte_defaut: '6222', ordre: 5, onglet: false });
+  assert.equal(r.status, 201, r.message);
+  const e = await appel('GET', '/finance/config', 'a', 'cpt');
+  const l = e.data.categories.find((x) => x.code === 'LOYER');
+  assert.deepEqual([l.type_achat, l.onglet, l.ordre], ['services', false, 5]);
+  const ctx = await appel('GET', '/finance/achats/referentiels', 'a', 'cpt');
+  assert.equal(ctx.data.categories.find((x) => x.code === 'LOYER').onglet, false);
 });

@@ -16,6 +16,10 @@ const SECTIONS = [
   ['modes', 'Modes de règlement'], ['taxes', 'Taxes'], ['numerotation', 'Numérotation'],
 ];
 const SENS = { produit: 'Produits', charge: 'Charges' };
+// Configuration → Achats (088, 30/11/2026) : les types d'achat de l'entreprise (catégories
+// de charges) ont leur propre onglet ; ils alimentent les onglets du Tableau des achats.
+const SECTIONS_ACHATS = [['categories', 'Types d\'achat']];
+export function AchatsConfigTab() { return <FacturationTab perimetre="achats" />; }
 
 function Etat({ actif }) {
   return actif ? <span className="fin-badge fin-badge-validee">Actif</span> : <span className="fin-badge fin-badge-brouillard">Inactif</span>;
@@ -24,7 +28,8 @@ function Compte({ c }) {
   return c ? <span className="fin-mono">{c}</span> : <span className="cm-sous">—</span>;
 }
 
-export default function FacturationTab() {
+export default function FacturationTab({ perimetre = 'ventes' }) {
+  const achats = perimetre === 'achats';
   const { can } = useApp();
   const toast = useToast();
   const gere = can('finance.config.facturation');
@@ -77,31 +82,38 @@ export default function FacturationTab() {
       <section className="fin-carte">
         <div className="fin-carte-tete">
           <div>
-            <h3>Paramétrage de la facturation</h3>
-            <p>Classification financière des factures, des achats et des ventes. Les articles, magasins et stocks se gèrent dans NJ COMMERCIAL ; les taxes sont communes aux deux modules.</p>
+            <h3>{achats ? 'Types d\'achat' : 'Paramétrage de la facturation'}</h3>
+            <p>{achats
+              ? 'Les types d\'achat de l\'entreprise : chaque facture fournisseur en porte un, qui donne le compte de charge par défaut et la nature comptable de l\'écriture. Ceux marqués « onglet » apparaissent en haut du Tableau des achats.'
+              : 'Classification financière des ventes, prestations, modes de règlement, taxes et numérotation. Les types d\'achat se règlent dans l\'onglet « Achats ». Les articles, magasins et stocks se gèrent dans NJ COMMERCIAL ; les taxes sont communes aux deux modules.'}</p>
           </div>
           {gere && <button type="button" className={`cm-btn ${vide ? 'cm-primaire' : 'cm-secondaire'}`} disabled={enCours} onClick={initialiser}>Créer le paramétrage standard</button>}
         </div>
         {vide && <div className="fin-bandeau">Rien n'est encore paramétré. « Créer le paramétrage standard » propose les catégories usuelles SYSCOHADA, les modes de règlement et la TVA à 19,25 %, avec les comptes de votre plan.</div>}
         <div className="fin-onglets" role="tablist">
-          {SECTIONS.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={section === k} className={section === k ? 'actif' : ''} onClick={() => setSection(k)}>{l}</button>)}
+          {(achats ? SECTIONS_ACHATS : SECTIONS).map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={section === k} className={section === k ? 'actif' : ''} onClick={() => setSection(k)}>{l}</button>)}
         </div>
 
         {section === 'categories' && <>
-          <div className="fin-section-tete"><p>Une facture d'achat ou de vente porte une catégorie : elle donne le compte de charge ou de produit par défaut.</p>
+          <div className="fin-section-tete"><p>{achats ? 'Nature comptable : marchandises (60), autres achats et charges (classe 6), services extérieurs (61 à 63) ou immobilisations (classe 2, contrepartie 481).'
+            : 'Une facture de vente porte une catégorie de produits : elle donne le compte de produit par défaut.'}</p>
             {gere && <div className="cm-actions">
-              <button type="button" className="cm-btn cm-secondaire" onClick={() => ouvrir('categories', { sens: 'produit', code: '', libelle: '', compte_defaut: '', actif: true })}>+ Catégorie de produits</button>
-              <button type="button" className="cm-btn cm-secondaire" onClick={() => ouvrir('categories', { sens: 'charge', type_achat: 'autres', code: '', libelle: '', compte_defaut: '', actif: true })}>+ Catégorie de charges</button>
+              {!achats && <button type="button" className="cm-btn cm-secondaire" onClick={() => ouvrir('categories', { sens: 'produit', code: '', libelle: '', compte_defaut: '', actif: true })}>+ Catégorie de produits</button>}
+              {achats && <button type="button" className="cm-btn cm-primaire" onClick={() => ouvrir('categories', { sens: 'charge', type_achat: 'autres', code: '', libelle: '', compte_defaut: '', actif: true, onglet: true, ordre: 0 })}>+ Type d'achat</button>}
             </div>}</div>
-          {['produit', 'charge'].map((s) => (
+          {[achats ? 'charge' : 'produit'].map((s) => (
             <div key={s} className="cm-table-wrap" style={{ marginBottom: 14 }}>
               <table className="cm-table fin-table">
-                <thead><tr><th colSpan={5} className="fin-groupe-gauche">{SENS[s]}</th></tr><tr><th>Code</th><th>Libellé</th><th>{s === 'charge' ? 'Type d\'achat' : ''}</th><th>Compte par défaut</th><th>État</th></tr></thead>
+                <thead><tr><th>Code</th><th>Libellé</th>{s === 'charge' && <th>Nature comptable</th>}<th>Compte par défaut</th>
+                  {s === 'charge' && <th>Onglet</th>}{s === 'charge' && <th className="fin-num">Ordre</th>}<th>État</th></tr></thead>
                 <tbody>
-                  {d.categories.filter((c) => c.sens === s).map((c) => (
-                    <tr key={c.id} {...ligne('categories', c)}><td className="fin-mono">{c.code}</td><td>{c.libelle}</td><td>{c.type_achat ? d.types_achat[c.type_achat] : ''}</td><td><Compte c={c.compte_defaut} /></td><td><Etat actif={c.actif} /></td></tr>
+                  {d.categories.filter((c) => c.sens === s).sort((a, b) => (a.ordre - b.ordre) || a.libelle.localeCompare(b.libelle)).map((c) => (
+                    <tr key={c.id} {...ligne('categories', c)}><td className="fin-mono">{c.code}</td><td>{c.libelle}</td>
+                      {s === 'charge' && <td>{d.types_achat[c.type_achat]}</td>}<td><Compte c={c.compte_defaut} /></td>
+                      {s === 'charge' && <td>{c.onglet ? 'Oui' : <span className="cm-sous">Non</span>}</td>}{s === 'charge' && <td className="fin-num">{c.ordre}</td>}
+                      <td><Etat actif={c.actif} /></td></tr>
                   ))}
-                  {!d.categories.some((c) => c.sens === s) && <tr><td colSpan={5} className="cm-sous">Aucune catégorie.</td></tr>}
+                  {!d.categories.some((c) => c.sens === s) && <tr><td colSpan={7} className="cm-sous">{achats ? 'Aucun type d\'achat : « Créer le paramétrage standard » propose les types usuels.' : 'Aucune catégorie.'}</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -197,7 +209,8 @@ export default function FacturationTab() {
 }
 
 const titreForm = ({ type, valeurs: v }) => ({
-  categories: v.id ? `Catégorie ${v.code}` : `Nouvelle catégorie de ${v.sens === 'produit' ? 'produits' : 'charges'}`,
+  categories: v.sens === 'charge' ? (v.id ? `Type d'achat ${v.code}` : 'Nouveau type d\'achat')
+    : v.id ? `Catégorie ${v.code}` : 'Nouvelle catégorie de produits',
   familles: v.id ? `Famille ${v.code}` : 'Nouvelle famille',
   prestations: v.id ? `${v.code} — ${v.libelle}` : 'Nouvelle prestation ou article',
   modes: v.id ? `Mode ${v.code}` : 'Nouveau mode de règlement',
@@ -217,10 +230,15 @@ function FormulaireConfig({ form, d, set, setV }) {
   if (type === 'categories') return (
     <div className="cm-grille">
       {code(16)}
-      {v.sens === 'charge' ? <Champ label="Type d'achat" requis id="c-ta"><select id="c-ta" value={v.type_achat} onChange={set('type_achat')}>{Object.entries(d.types_achat).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Champ> : <div />}
+      {v.sens === 'charge' ? <Champ label="Nature comptable" requis id="c-ta"><select id="c-ta" value={v.type_achat} onChange={set('type_achat')}>{Object.entries(d.types_achat).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Champ> : <div />}
       <Champ label="Libellé" requis pleine id="c-lib"><input id="c-lib" value={v.libelle} maxLength={120} onChange={set('libelle')} /></Champ>
-      {compte('compte_defaut', 'Compte par défaut', v.sens === 'produit' ? 'Classe 7' : v.type_achat === 'immobilisation' ? 'Classe 2' : v.type_achat === 'marchandises' ? 'Comptes 60' : 'Classe 6')}
+      {compte('compte_defaut', 'Compte par défaut', v.sens === 'produit' ? 'Classe 7' : { immobilisation: 'Classe 2', marchandises: 'Comptes 60', services: 'Comptes 61 à 63' }[v.type_achat] || 'Classe 6')}
       <ChampActif v={v} set={set} />
+      {v.sens === 'charge' && <>
+        <Champ label="Onglet du Tableau des achats" id="c-ong"><select id="c-ong" value={v.onglet === false ? '0' : '1'} onChange={(e) => setV('onglet', e.target.value === '1')}>
+          <option value="1">Oui, afficher en onglet</option><option value="0">Non</option></select></Champ>
+        <Champ label="Ordre d'affichage" id="c-ord"><input id="c-ord" type="number" min="0" step="1" value={v.ordre ?? 0} onChange={set('ordre')} /></Champ>
+      </>}
     </div>
   );
   if (type === 'familles') return (

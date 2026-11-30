@@ -71,6 +71,7 @@ export const CONFIG_TABS = {
   fournisseurs: { voir: 'finance.tiers.voir', gerer: ['finance.tiers.gerer'], voirSuffit: true },
   // NJ FINANCE F5 (079) : paramétrage de la facturation.
   facturation: { voir: 'finance.config.facturation', gerer: ['finance.config.facturation'] },
+  achats:      { voir: 'finance.config.facturation', gerer: ['finance.config.facturation'] },   // types d'achat (088)
   // La passerelle comptable a quitté la Configuration (041) : menu « Contrôle comptable ».
 };
 

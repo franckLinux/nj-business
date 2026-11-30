@@ -347,3 +347,11 @@ test('Tiers payeur (087) : la facture est réglée par un tiers, le directeur va
   assert.equal(Number(d.reste), 0);
   assert.equal(d.hors_caisse[0].nature, 'tiers_payeur');
 });
+
+test('Types d\'achat (088) : le tableau filtre par type d\'achat configuré', async () => {
+  const tous = (await appel('GET', '/finance/achats', 'a', 'cpt')).data;
+  const fourn = (await appel('GET', `/finance/achats?categorie=${F.cat.FOURN}`, 'a', 'cpt')).data;
+  assert.ok(fourn.factures.length > 0);
+  assert.ok(fourn.factures.every((x) => x.categorie_id === F.cat.FOURN));
+  assert.ok(fourn.factures.length < tous.factures.length);
+});

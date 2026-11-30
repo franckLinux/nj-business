@@ -55,9 +55,9 @@ const FILTRES = {
   fournisseur: [['', 'Toutes'], ['a_valider', 'À valider'], ['a_imputer', 'À imputer'], ['a_payer', 'À payer'], ['echues', 'Échues'], ['annulees', 'Annulées']],
   client: [['', 'Tous'], ['proformas', 'Proformas'], ['factures', 'Factures définitives'], ['avoirs', 'Avoirs'], ['a_valider', 'À valider'], ['a_payer', 'À encaisser'], ['echues', 'Échues'], ['annulees', 'Annulés']],
 };
-// Tableau des achats : par type d'achat (catégorie de la facture ou de son imputation).
-const TYPES_ACHAT = [['', 'Tous les achats'], ['marchandises', 'Achats de marchandises'], ['autres', 'Autres achats et charges'], ['immobilisation', 'Immobilisations']];
-const TITRES_TYPE = { marchandises: 'Achats de marchandises', autres: 'Autres achats et charges', immobilisation: 'Achats d\'immobilisations' };
+// Tableau des achats : un onglet par type d'achat configuré (Configuration → Achats, 088).
+// L'ancien filtre par nature (?type=marchandises…) reste accepté pour les liens existants.
+const TITRES_TYPE = { marchandises: 'Achats de marchandises', autres: 'Autres achats et charges', services: 'Services extérieurs', immobilisation: 'Achats d\'immobilisations' };
 const TITRES_FILTRE = { proformas: 'Factures proforma', factures: 'Factures définitives', avoirs: 'Factures d\'avoir' };
 
 export function AchatsListePage({ sens = 'fournisseur' }) {
@@ -67,20 +67,27 @@ export function AchatsListePage({ sens = 'fournisseur' }) {
   const [params, setParams] = useSearchParams();
   const filtre = params.get('filtre') || '';
   const typeAchat = sens === 'fournisseur' ? params.get('type') || '' : '';
+  const categorie = sens === 'fournisseur' ? params.get('categorie') || '' : '';
+  const [onglets, setOnglets] = useState([]);
+  useEffect(() => {
+    if (sens !== 'fournisseur') return;
+    api.get('/finance/achats/referentiels').then((r) => { if (!r?.error) setOnglets((r.categories || []).filter((c) => c.onglet)); });
+  }, [sens]);
   const [origine, setOrigine] = useState('');
   const [recherche, setRecherche] = useState('');
   const [d, setD] = useState(null);
   const [erreur, setErreur] = useState('');
   const rech = useDiffere(recherche, 300);
   const charger = useCallback(async () => {
-    const q = new URLSearchParams({ filtre, origine, q: rech, type: typeAchat });
+    const q = new URLSearchParams({ filtre, origine, q: rech, type: typeAchat, categorie });
     const r = await api.get(`${C.api}?${q}`);
     if (r?.error) { setErreur(r.error); return; }
     setErreur(''); setD({ ...r, factures: r.factures.map((f) => ({ ...f, sens })) });
-  }, [filtre, origine, rech, typeAchat, C.api, sens]);
+  }, [filtre, origine, rech, typeAchat, categorie, C.api, sens]);
   useEffect(() => { charger(); }, [charger]);
-  const choisir = (f) => setParams({ ...(f ? { filtre: f } : {}), ...(typeAchat ? { type: typeAchat } : {}) });
-  const choisirType = (t) => setParams({ ...(filtre ? { filtre } : {}), ...(t ? { type: t } : {}) });
+  const choisir = (f) => setParams({ ...(f ? { filtre: f } : {}), ...(typeAchat ? { type: typeAchat } : {}), ...(categorie ? { categorie } : {}) });
+  const choisirCategorie = (c) => setParams({ ...(filtre ? { filtre } : {}), ...(c ? { categorie: c } : {}) });
+  const ongletActif = onglets.find((o) => o.id === categorie);
   const avecActivite = Boolean(d?.factures?.some((f) => f.activite));
   const exporter = () => exporterExcel(sens === 'client' ? 'Factures_clients' : 'Factures_fournisseurs', ['Origine', 'N°', 'Référence', C.tiers, 'Date', 'Échéance', 'Comptes', 'Activité', 'HT', 'Taxes', 'TTC', 'Reste à payer', 'Statut'],
     d.factures.map((f) => [f.origine_libelle, f.numero, f.reference, f.tiers_nom, f.date_facture, f.date_echeance || '', f.comptes || '', f.activite || '', +f.total_ht, +f.total_taxes,
@@ -89,7 +96,7 @@ export function AchatsListePage({ sens = 'fournisseur' }) {
     <div className="cm-page fin-page">
       <div className="cm-entete">
         <div>
-          <h2>{(sens === 'fournisseur' && TITRES_TYPE[typeAchat]) || (sens === 'client' && TITRES_FILTRE[filtre]) || (sens === 'fournisseur' ? 'Tableau des achats' : C.titreListe)}</h2>
+          <h2>{(sens === 'fournisseur' && (ongletActif?.libelle || TITRES_TYPE[typeAchat])) || (sens === 'client' && TITRES_FILTRE[filtre]) || (sens === 'fournisseur' ? 'Tableau des achats' : C.titreListe)}</h2>
           <p>{sens === 'client'
             ? 'Factures, avoirs et proformas, avec PDF au logo de l\'entreprise. Un encaissement par la caisse ou la banque se fait depuis la facture.'
             : 'Factures saisies ici et factures validées dans NJ COMMERCIAL, en une seule liste. Le paiement par la caisse ou la banque se fait depuis la facture.'}</p>
@@ -122,7 +129,10 @@ export function AchatsListePage({ sens = 'fournisseur' }) {
       )}
       {sens === 'fournisseur' && (
         <div className="fin-segments" role="tablist" aria-label="Type d'achat">
-          {TYPES_ACHAT.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={typeAchat === k} className={typeAchat === k ? 'actif' : ''} onClick={() => choisirType(k)}>{l}</button>)}
+          {[{ id: '', libelle: 'Tous les achats' }, ...onglets].map((o) => (
+            <button key={o.id} type="button" role="tab" aria-selected={categorie === o.id && !(o.id === '' && typeAchat)}
+              className={categorie === o.id && !(o.id === '' && typeAchat) ? 'actif' : ''} onClick={() => choisirCategorie(o.id)}>{o.libelle}</button>
+          ))}
         </div>
       )}
       <div className="fin-onglets" role="tablist">

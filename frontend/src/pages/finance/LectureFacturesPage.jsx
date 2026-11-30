@@ -10,6 +10,7 @@ import { useApp } from '@/context/AppContext';
 import { useToast } from '@/context/ToastContext';
 import { ouvrirFichier, lireFichier } from '@/components/commercial/achats';
 import { Erreur, fmtCompta } from '@/pages/comptabilite/commun';
+import { preparerPhoto, pdfDepuisPhotos } from '@/lib/photoFacture';
 
 const TAILLE_MAX = 7 * 1024 * 1024;
 const TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
@@ -19,6 +20,9 @@ const STATUTS = {
 };
 const MOTEURS = { texte_pdf: 'Texte du PDF', ocr_image: 'Photo lue (OCR)', ocr_pdf: 'PDF scanné lu (OCR)' };
 const FILTRES = [['', 'Toutes'], ['a_verifier', 'À vérifier'], ['en_cours', 'En cours'], ['echec', 'Illisibles'], ['utilisee', 'Facture créée'], ['abandonnee', 'Abandonnées']];
+// Photo au téléphone (30/11/2026) : le serveur lit au plus 3 pages par facture.
+const PAGES_MAX = 3;
+const horodatage = () => new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-');
 const quand = (d) => (d ? new Date(d).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '');
 
 export default function LectureFacturesPage() {
@@ -31,6 +35,35 @@ export default function LectureFacturesPage() {
   const [envoi, setEnvoi] = useState([]);       // fichiers en cours d'envoi
   const [survol, setSurvol] = useState(false);
   const entree = useRef(null);
+  const appareil = useRef(null);
+  const [photos, setPhotos] = useState([]);     // pages photographiées, pas encore envoyées
+  const [prepa, setPrepa] = useState(false);
+  const photosRef = useRef([]);
+  photosRef.current = photos;
+  // Aperçus libérés en quittant la page (les pages retirées le sont tout de suite).
+  useEffect(() => () => photosRef.current.forEach((p) => URL.revokeObjectURL(p.apercu)), []);
+  const ajouterPhoto = async (fichier) => {
+    if (!fichier) return;
+    setPrepa(true);
+    try {
+      const page = await preparerPhoto(fichier);
+      setPhotos((x) => [...x, page]);
+    } catch (e) {
+      toast(`Photo non prise en compte : ${e.message}`, 'error');
+    } finally {
+      setPrepa(false);
+      if (appareil.current) appareil.current.value = '';
+    }
+  };
+  const retirerPhoto = (i) => setPhotos((x) => { URL.revokeObjectURL(x[i].apercu); return x.filter((_, j) => j !== i); });
+  const envoyerPhotos = async () => {
+    const nom = `photo-facture-${horodatage()}`;
+    const fichier = photos.length === 1
+      ? new File([photos[0].blob], `${nom}.jpg`, { type: 'image/jpeg' })
+      : new File([await pdfDepuisPhotos(photos)], `${nom}.pdf`, { type: 'application/pdf' });
+    setPhotos([]);
+    await deposer([fichier]);
+  };
 
   const charger = useCallback(async () => {
     const r = await api.get(`/finance/achats/extractions${filtre ? `?statut=${filtre}` : ''}`);
@@ -92,6 +125,35 @@ export default function LectureFacturesPage() {
         <span className="cm-sous">PDF, JPEG, PNG ou WebP · 7 Mo au plus par fichier · une photo nette, à plat, bien éclairée se lit mieux</span>
         {envoi.length > 0 && <span className="fin-depot-envoi">Envoi : {envoi.join(', ')}…</span>}
       </label>
+
+      <section className="fin-carte fin-photo">
+        <div className="fin-photo-tete">
+          <div>
+            <b>📷 Prendre la facture en photo</b>
+            <span className="cm-sous">Sur téléphone, l'appareil photo s'ouvre. Une facture de plusieurs pages : prenez chaque page puis envoyez
+              (3 pages lues au plus). Facture à plat, bien éclairée, cadrée au plus près.</span>
+          </div>
+          <input ref={appareil} type="file" accept="image/*" capture="environment" hidden onChange={(e) => ajouterPhoto(e.target.files?.[0])} />
+          <button type="button" className="cm-btn cm-primaire" disabled={prepa || photos.length >= PAGES_MAX} onClick={() => appareil.current?.click()}>
+            {prepa ? 'Préparation…' : photos.length ? `+ Page ${photos.length + 1}` : 'Prendre en photo'}</button>
+        </div>
+        {photos.length > 0 && (
+          <div className="fin-photo-pages">
+            {photos.map((p, i) => (
+              // eslint-disable-next-line react/no-array-index-key
+              <figure key={i} className="fin-photo-page">
+                <img src={p.apercu} alt={`Page ${i + 1}`} />
+                <figcaption>Page {i + 1} · {Math.round(p.blob.size / 1024)} Ko
+                  <button type="button" className="cm-btn cm-secondaire cm-petit" onClick={() => retirerPhoto(i)}>Retirer</button></figcaption>
+              </figure>
+            ))}
+            <div className="fin-photo-actions">
+              <button type="button" className="cm-btn cm-primaire" onClick={envoyerPhotos}>Envoyer la facture ({photos.length} page{photos.length > 1 ? 's' : ''})</button>
+              <button type="button" className="cm-btn cm-secondaire" onClick={() => { photos.forEach((p) => URL.revokeObjectURL(p.apercu)); setPhotos([]); }}>Tout annuler</button>
+            </div>
+          </div>
+        )}
+      </section>
 
       {d && (
         <div className="fin-onglets" role="tablist">
