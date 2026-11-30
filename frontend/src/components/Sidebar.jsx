@@ -103,25 +103,18 @@ export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open 
         {!sansClient && (<>
         <div className="nav-sep" />
 
-        {/* 1. ACHATS (F6, 080 ; menu réorganisé le 25/11/2026) : tableau des factures fournisseurs de
-            toutes origines, par type d'achat ; échéancier et dettes. */}
+        {/* 1. ACHATS (F6, 080 ; menu allégé le 30/11/2026, décision de Franck) : le tableau des achats
+            porte les onglets par type (marchandises, autres achats et charges, immobilisations) ;
+            nouvelle facture, import et lecture automatique, échéancier, dettes. */}
         {voit('/finance/achats') && (
         <NavGroup
           name="achats"
           label="Achats"
           icon={<svg viewBox="0 0 24 24"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" /><line x1="3" y1="6" x2="21" y2="6" /><path d="M16 10a4 4 0 0 1-8 0" /></svg>}
         >
-          <NavLink to="/finance/achats" className={() => subClass({ isActive: surPage('/finance/achats', '') || /^\/finance\/achats\/(fin|com_ff)\//.test(location.pathname) })}>
+          <NavLink to="/finance/achats" className={() => subClass({ isActive: location.pathname === '/finance/achats' || /^\/finance\/achats\/(fin|com_ff)\//.test(location.pathname) })}>
             <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="8" y1="13" x2="16" y2="13" /><line x1="8" y1="17" x2="13" y2="17" /></svg>
             Tableau des achats
-          </NavLink>
-          <NavLink to="/finance/achats?type=marchandises" className={() => subClass({ isActive: surPage('/finance/achats', 'type=marchandises') })}>
-            <svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" /></svg>
-            Achats de marchandises
-          </NavLink>
-          <NavLink to="/finance/achats?type=autres" className={() => subClass({ isActive: surPage('/finance/achats', 'type=autres') })}>
-            <svg viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6" /><line x1="8" y1="12" x2="21" y2="12" /><line x1="8" y1="18" x2="21" y2="18" /><circle cx="4" cy="6" r="1" /><circle cx="4" cy="12" r="1" /><circle cx="4" cy="18" r="1" /></svg>
-            Autres achats et charges
           </NavLink>
           {can('finance.achats.saisir') && (
           <NavLink to="/finance/achats/nouvelle" className={subClass}>
