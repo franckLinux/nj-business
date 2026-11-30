@@ -53,12 +53,15 @@ const numeroEcriture = (e) => (e.numero ? `${e.journal_code}-${e.exercice_code}-
 // ── Liste ───────────────────────────────────────────────────────────────────
 const FILTRES = {
   fournisseur: [['', 'Toutes'], ['a_valider', 'À valider'], ['a_imputer', 'À imputer'], ['a_payer', 'À payer'], ['echues', 'Échues'], ['annulees', 'Annulées']],
-  client: [['', 'Tous'], ['proformas', 'Proformas'], ['factures', 'Factures définitives'], ['avoirs', 'Avoirs'], ['a_valider', 'À valider'], ['a_payer', 'À encaisser'], ['echues', 'Échues'], ['annulees', 'Annulés']],
+  client: [['', 'Tous'], ['a_valider', 'À valider'], ['a_payer', 'À encaisser'], ['echues', 'Échues'], ['annulees', 'Annulés']],
 };
 // Tableau des achats : un onglet par type d'achat configuré (Configuration → Achats, 088).
 // L'ancien filtre par nature (?type=marchandises…) reste accepté pour les liens existants.
 const TITRES_TYPE = { marchandises: 'Achats de marchandises', autres: 'Autres achats et charges', services: 'Services extérieurs', immobilisation: 'Achats d\'immobilisations' };
 const TITRES_FILTRE = { proformas: 'Factures proforma', factures: 'Factures définitives', avoirs: 'Factures d\'avoir' };
+// Tableau de facturation (30/11/2026) : la nature du document en onglets, comme les types d'achat.
+const DOCS_CLIENT = [['', 'Tous les documents'], ['proforma', 'Proformas'], ['facture', 'Factures définitives'], ['avoir', 'Factures d\'avoir']];
+const TITRES_DOC = { proforma: 'Factures proforma', facture: 'Factures définitives', avoir: 'Factures d\'avoir' };
 
 export function AchatsListePage({ sens = 'fournisseur' }) {
   const C = CFG[sens];
@@ -68,6 +71,7 @@ export function AchatsListePage({ sens = 'fournisseur' }) {
   const filtre = params.get('filtre') || '';
   const typeAchat = sens === 'fournisseur' ? params.get('type') || '' : '';
   const categorie = sens === 'fournisseur' ? params.get('categorie') || '' : '';
+  const doc = sens === 'client' ? params.get('doc') || '' : '';
   const [onglets, setOnglets] = useState([]);
   useEffect(() => {
     if (sens !== 'fournisseur') return;
@@ -79,13 +83,15 @@ export function AchatsListePage({ sens = 'fournisseur' }) {
   const [erreur, setErreur] = useState('');
   const rech = useDiffere(recherche, 300);
   const charger = useCallback(async () => {
-    const q = new URLSearchParams({ filtre, origine, q: rech, type: typeAchat, categorie });
+    const q = new URLSearchParams({ filtre, origine, q: rech, type: typeAchat, categorie, doc });
     const r = await api.get(`${C.api}?${q}`);
     if (r?.error) { setErreur(r.error); return; }
     setErreur(''); setD({ ...r, factures: r.factures.map((f) => ({ ...f, sens })) });
-  }, [filtre, origine, rech, typeAchat, categorie, C.api, sens]);
+  }, [filtre, origine, rech, typeAchat, categorie, doc, C.api, sens]);
   useEffect(() => { charger(); }, [charger]);
-  const choisir = (f) => setParams({ ...(f ? { filtre: f } : {}), ...(typeAchat ? { type: typeAchat } : {}), ...(categorie ? { categorie } : {}) });
+  const choisir = (f) => setParams({ ...(f ? { filtre: f } : {}), ...(typeAchat ? { type: typeAchat } : {}), ...(categorie ? { categorie } : {}),
+    ...(doc && f !== 'proformas' ? { doc } : {}) });
+  const choisirDoc = (x) => setParams({ ...(filtre && !['proformas', 'factures', 'avoirs'].includes(filtre) ? { filtre } : {}), ...(x ? { doc: x } : {}) });
   const choisirCategorie = (c) => setParams({ ...(filtre ? { filtre } : {}), ...(c ? { categorie: c } : {}) });
   const ongletActif = onglets.find((o) => o.id === categorie);
   const avecActivite = Boolean(d?.factures?.some((f) => f.activite));
@@ -96,7 +102,7 @@ export function AchatsListePage({ sens = 'fournisseur' }) {
     <div className="cm-page fin-page">
       <div className="cm-entete">
         <div>
-          <h2>{(sens === 'fournisseur' && (ongletActif?.libelle || TITRES_TYPE[typeAchat])) || (sens === 'client' && TITRES_FILTRE[filtre]) || (sens === 'fournisseur' ? 'Tableau des achats' : C.titreListe)}</h2>
+          <h2>{(sens === 'fournisseur' && (ongletActif?.libelle || TITRES_TYPE[typeAchat])) || (sens === 'client' && (TITRES_DOC[doc] || TITRES_FILTRE[filtre])) || (sens === 'fournisseur' ? 'Tableau des achats' : 'Tableau de facturation')}</h2>
           <p>{sens === 'client'
             ? 'Factures, avoirs et proformas, avec PDF au logo de l\'entreprise. Un encaissement par la caisse ou la banque se fait depuis la facture.'
             : 'Factures saisies ici et factures validées dans NJ COMMERCIAL, en une seule liste. Le paiement par la caisse ou la banque se fait depuis la facture.'}</p>
@@ -116,7 +122,7 @@ export function AchatsListePage({ sens = 'fournisseur' }) {
             <Kpi libelle="À imputer (NJ COMMERCIAL)" valeur={d.compteurs.a_imputer} ton={d.compteurs.a_imputer ? 'alerte' : ''}
               onClick={() => choisir('a_imputer')} actif={filtre === 'a_imputer'} aide="Factures validées sans imputation" />
           ) : (
-            <Kpi libelle="Proformas émises" valeur={d.compteurs.proformas} aide="En attente de commande" onClick={() => choisir('proformas')} actif={filtre === 'proformas'} />
+            <Kpi libelle="Proformas émises" valeur={d.compteurs.proformas} aide="En attente de commande" onClick={() => choisirDoc('proforma')} actif={doc === 'proforma'} />
           )}
           <Kpi libelle={C.reste} valeur={fmtCompta(d.compteurs.reste_total, { zero: '0' })} aide={`${d.compteurs.a_payer} facture(s)`}
             onClick={() => choisir('a_payer')} actif={filtre === 'a_payer'} />
@@ -132,6 +138,14 @@ export function AchatsListePage({ sens = 'fournisseur' }) {
           {[{ id: '', libelle: 'Tous les achats' }, ...onglets].map((o) => (
             <button key={o.id} type="button" role="tab" aria-selected={categorie === o.id && !(o.id === '' && typeAchat)}
               className={categorie === o.id && !(o.id === '' && typeAchat) ? 'actif' : ''} onClick={() => choisirCategorie(o.id)}>{o.libelle}</button>
+          ))}
+        </div>
+      )}
+      {sens === 'client' && (
+        <div className="fin-segments" role="tablist" aria-label="Nature du document">
+          {DOCS_CLIENT.map(([k, l]) => (
+            <button key={k} type="button" role="tab" aria-selected={doc === k && !['proformas', 'factures', 'avoirs'].includes(filtre)}
+              className={doc === k && !['proformas', 'factures', 'avoirs'].includes(filtre) ? 'actif' : ''} onClick={() => choisirDoc(k)}>{l}</button>
           ))}
         </div>
       )}

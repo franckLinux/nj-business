@@ -308,3 +308,12 @@ test('Règlements reçus (27/11) : encaissements en caisse et règlements hors c
   assert.equal(autre.data.lignes.length, 0);
   assert.equal((await appel('GET', '/finance/ventes/reglements-recus', 'b', 'cpt')).data.lignes.length, 0, 'isolement');
 });
+
+test('Tableau de facturation (30/11) : filtre par nature du document', async () => {
+  const tous = (await appel('GET', '/finance/ventes', 'a', 'cpt')).data.factures;
+  for (const doc of ['proforma', 'facture', 'avoir']) {
+    const l = (await appel('GET', `/finance/ventes?doc=${doc}`, 'a', 'cpt')).data.factures;
+    assert.ok(l.every((f) => f.type === doc), doc);
+    assert.equal(l.length, tous.filter((f) => f.type === doc).length, doc);
+  }
+});

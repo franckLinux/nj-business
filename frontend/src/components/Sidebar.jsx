@@ -225,40 +225,25 @@ export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open 
         </NavGroup>
         )}
 
-        {/* 4. FACTURATION (F8, 081) : proformas, factures définitives, avoirs, créances. Le paiement
-            par caisse se fait depuis la facture (mouvement créé et relié, sans deuxième saisie). */}
+        {/* 4. FACTURATION (F8, 081 ; menu allégé le 30/11/2026, décision de Franck) : le tableau de
+            facturation porte les onglets proformas, factures définitives, avoirs et états ; la proforma
+            se crée depuis le tableau. Le paiement par caisse se fait depuis la facture. */}
         {voit('/finance/ventes') && (
         <NavGroup
           name="ventes"
           label="Facturation"
           icon={<svg viewBox="0 0 24 24"><line x1="12" y1="1" x2="12" y2="23" /><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" /></svg>}
         >
-          <NavLink to="/finance/ventes" className={() => subClass({ isActive: surPage('/finance/ventes', '') || /^\/finance\/ventes\/\d+/.test(location.pathname) })}>
-            <svg viewBox="0 0 24 24"><polyline points="12 2 2 7 12 12 22 7 12 2" /><polyline points="2 17 12 22 22 17" /><polyline points="2 12 12 17 22 12" /></svg>
-            Tous les documents
-          </NavLink>
-          <NavLink to="/finance/ventes?filtre=proformas" className={() => subClass({ isActive: surPage('/finance/ventes', 'filtre=proformas') })}>
+          <NavLink to="/finance/ventes" className={() => subClass({ isActive: location.pathname === '/finance/ventes' || /^\/finance\/ventes\/\d+/.test(location.pathname) })}>
             <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="8" y1="13" x2="16" y2="13" /><line x1="8" y1="17" x2="13" y2="17" /></svg>
-            Factures proforma
+            Tableau de facturation
           </NavLink>
-          <NavLink to="/finance/ventes?filtre=factures" className={() => subClass({ isActive: surPage('/finance/ventes', 'filtre=factures') })}>
-            <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="8" y1="13" x2="16" y2="13" /><line x1="8" y1="17" x2="13" y2="17" /></svg>
-            Factures définitives
-          </NavLink>
-          <NavLink to="/finance/ventes?filtre=avoirs" className={() => subClass({ isActive: surPage('/finance/ventes', 'filtre=avoirs') })}>
-            <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="8" y1="13" x2="16" y2="13" /><line x1="8" y1="17" x2="13" y2="17" /></svg>
-            Factures d'avoir
-          </NavLink>
-          {can('finance.ventes.facturer') && (<>
-          <NavLink to="/finance/ventes/nouvelle" className={() => subClass({ isActive: surPage('/finance/ventes/nouvelle', '') })}>
+          {can('finance.ventes.facturer') && (
+          <NavLink to="/finance/ventes/nouvelle" className={() => subClass({ isActive: location.pathname === '/finance/ventes/nouvelle' })}>
             <svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
             Nouvelle facture
           </NavLink>
-          <NavLink to="/finance/ventes/nouvelle?type=proforma" className={() => subClass({ isActive: surPage('/finance/ventes/nouvelle', 'type=proforma') })}>
-            <svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
-            Nouvelle proforma
-          </NavLink>
-          </>)}
+          )}
           <NavLink to="/finance/ventes/echeancier" className={subClass}>
             <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" /><line x1="16" y1="2" x2="16" y2="6" /><line x1="8" y1="2" x2="8" y2="6" /><line x1="3" y1="10" x2="21" y2="10" /></svg>
             Échéancier clients
@@ -266,7 +251,7 @@ export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open 
           {voit('/finance/creances') && (
           <NavLink to="/finance/creances" className={subClass}>
             <svg viewBox="0 0 24 24"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18" /><polyline points="17 6 23 6 23 12" /></svg>
-            Suivi des créances clients
+            Créances clients
           </NavLink>
           )}
           <NavLink to="/finance/ventes/reglements-recus" className={subClass}>

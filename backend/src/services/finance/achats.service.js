@@ -233,6 +233,8 @@ const lister = async (tenantId, q = {}, sensBrut = 'fournisseur') => {
     && (!q.type || r.type_achat === q.type)
     // Types d'achat configurés (088) : un onglet par catégorie marquée « onglet ».
     && (!q.categorie || r.categorie_id === String(q.categorie))
+    // Facturation (30/11/2026) : nature du document (proforma, facture, avoir) en onglets.
+    && (!q.doc || r.type === q.doc)
     && (!q.du || r.date_facture >= q.du) && (!q.au || r.date_facture <= q.au)
     && (!rech || [r.numero, r.reference, r.tiers_nom, r.objet].some((v) => String(v || '').toLowerCase().includes(rech)))
     && (!filtre
