@@ -288,3 +288,10 @@ tr.fin-annule td { color: #94a3b8; text-decoration: line-through; }
 .fin-photo-page figcaption { font-size: 12px; color: var(--muted, #64748b); display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
 .fin-photo-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 @media (max-width: 640px) { .fin-photo-tete .cm-btn { width: 100%; } .fin-photo-page, .fin-photo-page img { width: 100px; } .fin-photo-page img { height: 130px; } }
+
+/* 090 : dettes fournisseurs détaillées, factures à autoriser */
+.fin-ligne-cliquable { cursor: pointer; }
+.fin-ligne-cliquable:hover td { background: #f8fafc; }
+.fin-sous-ligne > td { background: #f8fafc; padding: 6px 10px 14px 28px; }
+.fin-sous-ligne .cm-table { background: #fff; }
+.fin-rouge { color: #b91c1c; }

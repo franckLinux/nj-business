@@ -22,7 +22,7 @@ const LIBELLE_ROLE = {
 };
 
 export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open = false, onClose }) {
-  const { user, isAdmin, peutVoirAttente, journauxGrouped, logout, can, activeTenantId } = useApp();
+  const { user, isAdmin, journauxGrouped, logout, can, activeTenantId } = useApp();
   // super_admin sans client choisi : uniquement l'administration plateforme.
   // Commercial : aucune donnée de caisse, uniquement MyNjBusiness.
   const sansClient = (user?.role === 'super_admin' && !activeTenantId) || user?.role === 'commercial';
@@ -126,6 +126,13 @@ export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open 
           <NavLink to="/finance/achats/lecture" className={subClass}>
             <svg viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2" /><path d="M17 3h2a2 2 0 0 1 2 2v2" /><path d="M21 17v2a2 2 0 0 1-2 2h-2" /><path d="M7 21H5a2 2 0 0 1-2-2v-2" /><line x1="7" y1="12" x2="17" y2="12" /></svg>
             Import et lecture automatique
+          </NavLink>
+          )}
+          {/* 090 : registre des achats — le directeur autorise le paiement, la caisse paie. */}
+          {voit('/finance/achats/autorisations') && (
+          <NavLink to="/finance/achats/autorisations" className={subClass}>
+            <svg viewBox="0 0 24 24"><polyline points="9 11 12 14 22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></svg>
+            Factures à autoriser
           </NavLink>
           )}
           <NavLink to="/finance/achats/echeancier" className={subClass}>
@@ -265,8 +272,8 @@ export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open 
         <NavGroup
           name="caisse"
           label="Caisse Pro"
-          badge={(peutVoirAttente ? badgeAttente : 0) + (voit('/budget') ? badgeDepassements : 0)}
-          badgeTitre="Dépenses en attente et dépassements de budget"
+          badge={(voit('/attente') ? badgeAttente : 0) + (voit('/budget') ? badgeDepassements : 0)}
+          badgeTitre="Dépenses en attente, factures à payer et dépassements de budget"
           icon={<svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2" /><circle cx="12" cy="12" r="3" /><line x1="6" y1="12" x2="6.01" y2="12" /><line x1="18" y1="12" x2="18.01" y2="12" /></svg>}
         >
           {/* Caisse Pro (organisation de Franck, 25/11/2026) : Prévision, Saisies, Reporting. */}
@@ -303,7 +310,7 @@ export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open 
             )}
           </NavLink>
           )}
-          {peutVoirAttente && (
+          {voit('/attente') && (
           <NavLink to="/attente" className={subClass}>
             <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><polyline points="12 7 12 12 15 14" /></svg>
             <span style={{ flex: 1 }}>Dépenses en attente</span>
@@ -404,12 +411,6 @@ export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open 
             className={({ isActive }) => subClass({ isActive: isActive || location.pathname.startsWith('/controle/pieces') })}>
             <svg viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" /></svg>
             Pièces justificatives (substance)
-          </NavLink>
-          )}
-          {can('finance.achats.valider') && (
-          <NavLink to="/finance/achats?filtre=a_valider" className={() => subClass({ isActive: surPage('/finance/achats', 'filtre=a_valider') })}>
-            <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="8" y1="13" x2="16" y2="13" /><line x1="8" y1="17" x2="13" y2="17" /></svg>
-            Factures fournisseurs à valider
           </NavLink>
           )}
           {can('finance.achats.valider') && (

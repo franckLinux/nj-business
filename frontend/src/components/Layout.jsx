@@ -34,7 +34,7 @@ const TITLES = {
   '/plan-modele': 'Modèle comptable',
   '/plateforme': 'Administration plateforme',
   '/validation-directe': 'Validation directe des prospects',
-  '/attente': 'Caisse Pro — Dépenses en attente',
+  '/attente': 'Caisse Pro — Dépenses en attente et factures à payer',
   '/controle/pieces': 'Contrôle — Rapport de contrôle',
   '/controle/regularite': 'Contrôle — Pièces justificatives (substance)',
   '/controle/arretes': 'Contrôle — Arrêts de caisse et contrôles physiques',
@@ -50,6 +50,7 @@ const TITLES = {
   '/finance/immobilisations/tableau': 'Inventaire — Tableau des immobilisations',
   '/finance/immobilisations/nouvelle': 'Inventaire — Nouvelle immobilisation',
   '/finance/achats/echeancier': 'Achats — Échéancier fournisseurs',
+  '/finance/achats/autorisations': 'Achats — Factures à autoriser',
   '/finance/ventes': 'Facturation',
   '/finance/ventes/nouvelle': 'Facturation — Nouveau document',
   '/finance/ventes/echeancier': 'Facturation — Échéancier clients',
@@ -68,8 +69,10 @@ export default function Layout() {
   const {
     journaux, peutVoirAttente, isAdmin, user, activeTenantId,
     tenantSelectorOpen, openTenantSelector, closeTenantSelector, selectTenant,
-    logout, loadJournaux, devise, setMois, setAnnee,
+    logout, loadJournaux, devise, setMois, setAnnee, can,
   } = useApp();
+  // 090 : la caisse paie les factures fournisseurs autorisées depuis « Dépenses en attente ».
+  const caisseSaisit = can('journal.create');
 
   // Initialisation guidée (espace de démonstration tout juste activé) : tant
   // que les caisses et leurs soldes d'ouverture ne sont pas définis, l'assistant
@@ -135,16 +138,18 @@ export default function Layout() {
     return () => window.removeEventListener('njb-rafraichir', surRafraichir);
   }, [loadJournaux]);
   useEffect(() => {
-    if (!peutVoirAttente) return;
+    if (!peutVoirAttente && !caisseSaisit) return;
     if (Date.now() - dernierBadges.current < 60000) return;
     dernierBadges.current = Date.now();
-    api.get('/mouvements-attente/count').then((r) => {
-      if (!r.error && typeof r.count === 'number') setBadgeAttente(r.count);
-    });
-    api.get('/budget-caisse/depassements/count').then((r) => {
-      if (!r.error && typeof r.count === 'number') setBadgeDepassements(r.count);
-    });
-  }, [peutVoirAttente, location.pathname, cleRafraichir]);
+    const lire = (url) => (url ? api.get(url).then((r) => (!r?.error && typeof r.count === 'number' ? r.count : 0)) : Promise.resolve(0));
+    Promise.all([lire(peutVoirAttente && '/mouvements-attente/count'), lire(caisseSaisit && '/finance/ordres-paiement/count')])
+      .then(([a, b]) => setBadgeAttente(a + b));
+    if (peutVoirAttente) {
+      api.get('/budget-caisse/depassements/count').then((r) => {
+        if (!r.error && typeof r.count === 'number') setBadgeDepassements(r.count);
+      });
+    }
+  }, [peutVoirAttente, caisseSaisit, location.pathname, cleRafraichir]);
 
   if (init?.requise) {
     return (

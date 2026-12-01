@@ -71,7 +71,7 @@ import { BalancePage, GrandLivrePage } from '@/pages/comptabilite/EtatsComptable
 import ParametragePage from '@/pages/comptabilite/ParametragePage';
 import EcrituresCaissePage from '@/pages/comptabilite/EcrituresCaissePage';
 import { EtatTiersPage, TiersFichePage, TiersListePage } from '@/pages/finance/TiersPages';
-import { AchatFichePage, AchatSaisiePage, AchatsListePage, EcheancierPage } from '@/pages/finance/AchatsPages';
+import { AchatFichePage, AchatSaisiePage, AchatsListePage, EcheancierPage, FacturesAAutoriserPage, DettesFournisseursPage } from '@/pages/finance/AchatsPages';
 import { ImmobilisationsPage, ImmoSaisiePage, ImmoFichePage, TableauImmosPage } from '@/pages/finance/ImmobilisationsPages';
 import { MissionsPage, MissionSaisiePage, MissionFichePage } from '@/pages/finance/MissionsPages';
 import ImpotsPage from '@/pages/finance/ImpotsPage';
@@ -343,7 +343,7 @@ function AuthenticatedApp() {
         <Route path="finance/tiers"     element={<Autorise code={PAGE_PERMS['/finance/tiers']}><TiersListePage /></Autorise>} />
         <Route path="finance/tiers/:id" element={<Autorise code={PAGE_PERMS['/finance/tiers']}><TiersFichePage /></Autorise>} />
         <Route path="finance/creances"  element={<Autorise code={PAGE_PERMS['/finance/creances']}><EtatTiersPage key="c" sens="client" /></Autorise>} />
-        <Route path="finance/dettes"    element={<Autorise code={PAGE_PERMS['/finance/dettes']}><EtatTiersPage key="f" sens="fournisseur" /></Autorise>} />
+        <Route path="finance/dettes"    element={<Autorise code={PAGE_PERMS['/finance/dettes']}><DettesFournisseursPage /></Autorise>} />
         <Route path="finance/achats"                 element={<Autorise code={PAGE_PERMS['/finance/achats']}><AchatsListePage /></Autorise>} />
         <Route path="finance/achats/nouvelle"        element={<Autorise code={PAGE_PERMS['/finance/achats/nouvelle']}><AchatSaisiePage key="n" /></Autorise>} />
         <Route path="finance/immobilisations"          element={<Autorise code={PAGE_PERMS['/finance/immobilisations']}><ImmobilisationsPage /></Autorise>} />
@@ -353,6 +353,7 @@ function AuthenticatedApp() {
         <Route path="finance/immobilisations/:id/modifier" element={<Autorise code="finance.immos.gerer"><ImmoSaisiePage /></Autorise>} />
         <Route path="finance/achats/lecture"         element={<Autorise code={PAGE_PERMS['/finance/achats/lecture']}><LectureFacturesPage /></Autorise>} />
         <Route path="finance/achats/echeancier"      element={<Autorise code={PAGE_PERMS['/finance/achats/echeancier']}><EcheancierPage /></Autorise>} />
+        <Route path="finance/achats/autorisations"   element={<Autorise code={PAGE_PERMS['/finance/achats/autorisations']}><FacturesAAutoriserPage /></Autorise>} />
         <Route path="finance/achats/fin/:id/modifier" element={<Autorise code={PAGE_PERMS['/finance/achats/nouvelle']}><AchatSaisiePage key="m" /></Autorise>} />
         <Route path="finance/achats/:origine/:id"    element={<Autorise code={PAGE_PERMS['/finance/achats']}><AchatFichePage /></Autorise>} />
         {/* NJ FINANCE F8 (081) : ventes et facturation, mêmes écrans (sens client). */}

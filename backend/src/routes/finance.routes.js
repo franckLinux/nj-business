@@ -46,6 +46,19 @@ router.get   ('/achats/referentiels',         ...VOIR_ACHATS, c.getAchatsRef);
 router.get   ('/achats/echeancier',           ...VOIR_ACHATS, c.getEcheancier);
 router.get   ('/achats/ouvertes',             ...FACTURES_OUVERTES, c.getOuvertes);
 router.get   ('/achats/sorties-disponibles',  ...AFFECTER, c.getSorties);
+// Registre des achats (090) : le directeur autorise le paiement (contrôlé par le service),
+// la caisse paie (saisie en caisse) ; dettes fournisseurs détaillées par facture.
+const CAISSE_OU_ACHATS = [authGuard, tenantGuard, requireAnyPermission('finance.achats.voir', 'journal.create')];
+router.get   ('/achats/a-autoriser',          ...VOIR_ACHATS, c.getAAutoriser);
+router.get   ('/achats/dettes',               authGuard, tenantGuard, requireAnyPermission('finance.achats.voir', 'finance.tiers.voir'), c.getDettesFourn);
+router.get   ('/achats/fin/:id/piece',        ...VOIR_ACHATS, c.getAchatPiece);
+router.get   ('/ordres-paiement',             ...CAISSE_OU_ACHATS, c.getOrdres);
+router.get   ('/ordres-paiement/count',       ...CAISSE_OU_ACHATS, c.getOrdresCount);
+router.post  ('/ordres-paiement',             ...VOIR_ACHATS, c.postOrdre);
+router.post  ('/ordres-paiement/:id/retirer', ...VOIR_ACHATS, c.postOrdreRetirer);
+router.post  ('/ordres-paiement/:id/refuser', ...P('journal.create'), c.postOrdreRefuser);
+router.post  ('/ordres-paiement/:id/payer',   ...P('journal.create'), c.postOrdrePayer);
+router.get   ('/ordres-paiement/:id/bon',     ...CAISSE_OU_ACHATS, c.getOrdreBon);
 // Missions (087) : PME et ONG. Droits fins (directeur, comptable, caisse, auteur) contrôlés par le service.
 const mi = require('../controllers/missions.controller');
 const MISSIONS = [authGuard, tenantGuard, requireAnyPermission('finance.missions.voir', 'finance.missions.demander')];

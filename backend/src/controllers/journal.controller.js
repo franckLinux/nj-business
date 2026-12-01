@@ -9,6 +9,7 @@ const hebdoSvc = require('../services/budget_hebdo.service');
 const projetsSvc = require('../services/projets.service');
 const demandesSvc = require('../services/projets_demandes.service');
 const missionsSvc = require('../services/finance/missions.service');
+const ordresPaiementSvc = require('../services/finance/ordres_paiement.service');
 const ecartsSvc = require('../services/ecarts_caisse.service');
 
 // ── Activité / projet obligatoire (039) ───────────────────────────────────
@@ -187,6 +188,19 @@ const createMouvement = async (req, res) => {
       return res.status(500).json({ error: 'Erreur serveur.' });
     }
   }
+  // Registre des achats (090) : paiement d'une facture fournisseur autorisé par le
+  // directeur ; la sortie règle la facture dans la transaction de la saisie.
+  let lienFacture = null;
+  if (req.body.ordre_paiement_id) {
+    try {
+      lienFacture = await ordresPaiementSvc.lienCaisse(req.tenantId, req.body.ordre_paiement_id, { entree, sortie, userId: req.user.id });
+    } catch (e) {
+      const x = ordresPaiementSvc.traduire(e);
+      if (x?.status) return res.status(x.status).json({ error: x.message, code: x.code });
+      console.error('[Journal] ordre de paiement :', e.message);
+      return res.status(500).json({ error: 'Erreur serveur.' });
+    }
+  }
   // ONG / association (069) : projet bénéficiaire d'un financement affecté,
   // activité de projet d'une remise de fonds. null pour une PME.
   let projetCtx = null;
@@ -253,11 +267,12 @@ const createMouvement = async (req, res) => {
   // projet au moment de l'enregistrement, pas par le budget de fonctionnement.
   // Une sortie de mission imputée à une activité de projet reste contrôlée par l'ordre
   // de mission approuvé (087), pas par l'ancien budget de projet en versions.
-  const sortieProjet = montantSortie > 0 && Boolean(projetCtx?.activiteProjet) && !lienMission;
+  const sortieProjet = montantSortie > 0 && Boolean(projetCtx?.activiteProjet) && !lienMission && !lienFacture;
   // Une sortie de mission (avance, complément) est déjà autorisée par le directeur,
   // qui a approuvé l'ordre de mission et ses frais (plafond contrôlé en base) :
   // pas de second contrôle par la Demande de fonds.
-  if (montantSortie > 0 && !sortieProjet && !lienMission) {
+  // Le paiement d'une facture autorisé par le directeur (090) ne repasse pas non plus par ce contrôle.
+  if (montantSortie > 0 && !sortieProjet && !lienMission && !lienFacture) {
     let ctrl;
     try {
       ctrl = await controleBudgetSortie(req.tenantId, {
@@ -314,7 +329,7 @@ const createMouvement = async (req, res) => {
     };
     let mouvement;
     let projetInfo = null;
-    if (projetCtx?.imputation || sortieProjet || lienDemande || lienMission) {
+    if (projetCtx?.imputation || sortieProjet || lienDemande || lienMission || lienFacture) {
       // Écriture + lien projet (ou contrôle du budget du projet, ou lien à la
       // demande de fonds — plafonds contrôlés en base) dans UNE transaction.
       mouvement = await sequelize.transaction(async (t) => {
@@ -323,6 +338,10 @@ const createMouvement = async (req, res) => {
             { activiteId: projetCtx.activiteProjet.id, montant: montantSortie }, t);
         }
         const m = await Mouvement.create(valeurs, { transaction: t });
+        if (lienFacture) {
+          await ordresPaiementSvc.relierMouvement(req.tenantId, lienFacture, m.id, req.user.id, t);
+          projetInfo = { ...(projetInfo || {}), ordre_paiement_id: String(lienFacture.ordreId) };
+        }
         if (lienMission) {
           await missionsSvc.relierMouvement(req.tenantId, lienMission, m.id, req.user.id, t);
           projetInfo = { ...(projetInfo || {}), mission_id: String(lienMission.missionId), mission_sens: lienMission.sens };
@@ -351,6 +370,10 @@ const createMouvement = async (req, res) => {
     res.status(201).json({ ...mouvement.toJSON(), budget_warning: budgetWarning, ...(projetInfo ? { projet: projetInfo } : {}) });
   } catch (err) {
     if (err instanceof projetsSvc.ErreurProjet) return res.status(err.status).json({ error: err.message, code: err.code });
+    if (lienFacture) {
+      const x = ordresPaiementSvc.traduire(err);
+      if (x?.status) return res.status(x.status).json({ error: x.message, code: x.code });
+    }
     const e = demandesSvc.traduire(err);
     if (e instanceof projetsSvc.ErreurProjet) return res.status(e.status).json({ error: e.message, code: e.code });
     console.error('[Journal] createMouvement :', err.message);

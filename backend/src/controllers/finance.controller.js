@@ -9,6 +9,7 @@ const facturesPdf = require('../services/finance/factures_pdf.service');
 const extractions = require('../services/finance/extractions.service');
 const immos = require('../services/finance/immobilisations.service');
 const journalCtrl = require('./journal.controller');
+const ordres = require('../services/finance/ordres_paiement.service');
 
 const repondre = (res, err, quoi) => {
   if (err instanceof immos.ErreurImmo) return res.status(err.status).json({ error: err.message });
@@ -102,6 +103,34 @@ module.exports = {
       if (err instanceof facturesPdf.ErreurPdf) return res.status(err.status).json({ error: err.message });
       return repondre(res, err, 'PDF de facture');
     }
+  },
+  // Registre des achats (090) : autorisation de paiement par le directeur, paiement par la caisse.
+  getAAutoriser:    action('factures à autoriser', (req) => ordres.aAutoriser(ctx(req))),
+  getDettesFourn:   action('dettes fournisseurs', (req) => ordres.dettes(ctx(req))),
+  getOrdres:        action('paiements autorisés', (req) => ordres.lister({ ...ctx(req), query: req.query })),
+  getOrdresCount:   action('paiements autorisés', (req) => ordres.compter(req.tenantId)),
+  postOrdre:        action('autorisation de paiement', (req) => ordres.autoriser(ctx(req)), 201),
+  postOrdreRetirer: action('retrait de paiement', (req) => ordres.retirer({ ...ctx(req), id: req.params.id })),
+  postOrdreRefuser: action('refus de paiement', (req) => ordres.refuser({ ...ctx(req), id: req.params.id })),
+  postOrdrePayer:   action('paiement de facture', (req) => ordres.payer({ ...ctx(req), id: req.params.id, creerMouvement: creerMouvementPour(req) }), 201),
+  getOrdreBon: async (req, res) => {
+    try {
+      const f = await ordres.bonPdf(req.tenantId, req.params.id);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `inline; filename="${f.nom}"`);
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.end(f.contenu);
+    } catch (err) { return repondre(res, err, 'bon de sortie'); }
+  },
+  getAchatPiece: async (req, res) => {
+    try {
+      const f = await achats.piece(req.tenantId, req.params.id);
+      res.setHeader('Content-Type', f.mime);
+      res.setHeader('Content-Disposition', `inline; filename="${f.nom.replace(/[^\w.\- ()]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(f.nom)}`);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.sendFile(f.chemin, (err) => { if (err && !res.headersSent) repondre(res, err, 'pièce de facture'); else if (err) console.error('[NJ FINANCE] envoi de pièce :', err.message); });
+    } catch (err) { return repondre(res, err, 'pièce de facture'); }
   },
   // Lot F7 : import et lecture automatique des factures fournisseurs.
   postExtraction:      action('dépôt de facture à lire', async (req) => extractions.deposer(ctx(req)), 202),

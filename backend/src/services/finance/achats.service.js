@@ -32,6 +32,7 @@ const extractions = require('./extractions.service');
 const socle = require('../comptabilite/socle.service');
 const generation = require('../comptabilite/generation_caisse.service');
 const config = require('./config.service');
+const pv = require('../pv_storage.service');
 
 const T = sequelize.QueryTypes;
 const Q = (sql, replacements, opts = {}) => sequelize.query(sql, { replacements, type: T.SELECT, ...opts });
@@ -317,9 +318,12 @@ const lire = async (tenantId, origine, idBrut, sensBrut = 'fournisseur') => {
     const avoirs = await Q(`SELECT id::text AS id, numero, reference, date_facture::text AS date_facture, total_ttc, statut
                               FROM fin_factures WHERE facture_origine_id = :fid ORDER BY id`, { fid });
     const [{ reste }] = await Q('SELECT fin_facture_reste(\'fin\', :fid) AS reste', { fid });
-    return { origine: 'fin', sens, facture: { ...f, identite_emetteur: undefined, statut_libelle: f.type === 'proforma' && f.statut === 'validee' ? 'Émise' : STATUTS[f.statut] },
+    return { origine: 'fin', sens, facture: { ...f, identite_emetteur: undefined, fichier_chemin: undefined, fichier_sha256: undefined, statut_libelle: f.type === 'proforma' && f.statut === 'validee' ? 'Émise' : STATUTS[f.statut] },
       lignes, avoirs,
       piece_lue: f.sens === 'fournisseur' ? await extractions.pourFacture(tenantId, fid) : null,
+      a_piece: Boolean(f.fichier_chemin),
+      // 090 : paiements autorisés par le directeur (en attente, payés, retirés, refusés).
+      ordres_paiement: f.sens === 'fournisseur' && f.type === 'facture' ? await require('./ordres_paiement.service').pourFacture(tenantId, 'fin', fid) : [],
       reglements: f.type === 'facture' ? await affectationsDe(tenantId, 'fin', fid) : [],
       hors_caisse: f.type === 'facture' ? await horsCaisseDe(tenantId, 'fin', fid) : [],
       reste: f.statut === 'validee' && f.type === 'facture' ? mt(Math.max(cts(reste), 0)) : null,
@@ -346,10 +350,20 @@ const lire = async (tenantId, origine, idBrut, sensBrut = 'fournisseur') => {
     avoirs: await Q(`SELECT id::text AS id, numero, reference_fournisseur AS reference, date_facture::text AS date_facture, total_ttc, statut
                        FROM com_factures_fournisseurs WHERE facture_origine_id = :fid AND statut IN ('valide', 'annule') ORDER BY id`, { fid }),
     reglements: f.type === 'facture' ? await affectationsDe(tenantId, 'com_ff', fid) : [],
+    ordres_paiement: f.type === 'facture' ? await require('./ordres_paiement.service').pourFacture(tenantId, 'com_ff', fid) : [],
     hors_caisse: f.type === 'facture' ? await horsCaisseDe(tenantId, 'com_ff', fid) : [],
     sens,
     reste: f.statut === 'validee' && f.type === 'facture' && f.imputation_id ? mt(Math.max(cts(reste), 0)) : null,
     ecritures: await ecritureDe(tenantId, 'com_ff', fid) };
+};
+
+// Pièce jointe d'une facture fournisseur (090).
+const piece = async (tenantId, idBrut) => {
+  const fid = id(idBrut, 'Facture');
+  const [f] = await Q(`SELECT fichier_chemin, fichier_nom, fichier_mime FROM fin_factures WHERE id = :fid AND tenant_id = :tenantId AND sens = 'fournisseur'`,
+    { fid, tenantId });
+  if (!f?.fichier_chemin) throw new ErreurAchat(404, 'Aucune pièce jointe pour cette facture.');
+  return { chemin: pv.cheminComplet(f.fichier_chemin), nom: f.fichier_nom || 'facture', mime: f.fichier_mime || 'application/octet-stream' };
 };
 
 const lignesCommercial = (fid, transaction) => Q(
@@ -394,6 +408,30 @@ const lireSaisie = async (tenantId, b, transaction, sens = 'fournisseur') => {
     if (!o || o.type !== 'facture') throw new ErreurAchat(400, 'Facture d\'origine introuvable.');
     if (String(o.tiers_id) !== String(tiersId)) throw new ErreurAchat(400, `L'avoir doit concerner le ${P.nomTiers} de la facture d'origine.`);
     if (o.statut !== 'validee') throw new ErreurAchat(400, 'Un avoir se rattache à une facture validée.');
+  }
+  // Registre des achats (090, décision de Franck) : la facture fournisseur se saisit au
+  // MONTANT GLOBAL (HT et TVA, catégorie), sans quantités : une seule ligne interne.
+  if (sens === 'fournisseur' && !Array.isArray(b.lignes)) {
+    const ht = cts(nombre(b.montant_ht, 'Montant HT', { min: 0 }));
+    const taxe = b.montant_tva === undefined || b.montant_tva === null || b.montant_tva === '' ? 0 : cts(nombre(b.montant_tva, 'TVA', { min: 0 }));
+    if (ht + taxe <= 0) throw new ErreurAchat(400, 'Le montant de la facture est nul.');
+    let tx = null;
+    if (taxe > 0) {
+      const taxeId = id(b.taxe_id, 'Taxe', { obligatoire: false });
+      [tx] = taxeId
+        ? await Q('SELECT id, code, taux FROM com_taxes WHERE id = :taxeId AND tenant_id = :tenantId', { taxeId, tenantId }, { transaction })
+        : await Q(`SELECT id, code, taux FROM com_taxes WHERE tenant_id = :tenantId AND upper(code) = 'TVA' ORDER BY id LIMIT 1`, { tenantId }, { transaction });
+      if (!tx) throw new ErreurAchat(400, 'TVA : paramétrez la taxe TVA (compte de TVA déductible) dans Configuration → Facturation.');
+    }
+    const objet = texte(b.objet, 300, 'Objet');
+    const compte = await verifierCompte(tenantId, String(b.compte || '').trim() || cat.compte_defaut, cat.type_achat, 'Compte', transaction, sens);
+    const ligne = { prestation_id: null, designation: objet || cat.libelle, quantite: 1, prix_unitaire: ht / 100, remise_pct: 0,
+      taxe_id: tx ? tx.id : null, taxe_taux: tx ? Number(tx.taux) : 0, activite_id: activiteId, compte, ht, taxe };
+    return {
+      sens, type, tiers, tiersId, reference, dateFacture, echeance, cat, activiteId, origineId, lignes: [ligne],
+      objet, observations: texte(b.observations, 2000, 'Observations'), conditions: '',
+      ht, tva: taxe, ttc: ht + taxe,
+    };
   }
   if (!Array.isArray(b.lignes) || !b.lignes.length) throw new ErreurAchat(400, 'Ajoutez au moins une ligne.');
   if (b.lignes.length > 200) throw new ErreurAchat(400, '200 lignes au plus.');
@@ -475,7 +513,27 @@ const ecrireLignes = async (transaction, tenantId, fid, lignes) => {
   }
 };
 
-const creer = ({ tenantId, userId, body, sens = 'fournisseur' }) => enTransaction(async (transaction) => {
+// Pièce jointe de la facture fournisseur (090) : PDF ou photo, facultative.
+const lirePiece = (body) => {
+  if (!body?.data_base64) return null;
+  try { return pv.preparer({ nom_fichier: body.nom_fichier, data_base64: body.data_base64 }); } catch (e) {
+    throw new ErreurAchat(e.status || 400, String(e.message || 'Pièce refusée.').replace(/PV/g, 'pièce'));
+  }
+};
+const enregistrerPiece = async (transaction, tenantId, fid, piece) => {
+  if (!piece) return;
+  const chemin = await pv.enregistrer(tenantId, 'achats', fid, piece);
+  await X('UPDATE fin_factures SET fichier_chemin = :c, fichier_nom = :nom, fichier_mime = :mime, fichier_sha256 = :sha WHERE id = :fid',
+    { c: chemin, nom: piece.nom, mime: piece.mime, sha: piece.sha256, fid }, { transaction });
+};
+
+// Fournisseur (090) : la saisie ENREGISTRE la facture — numéro du registre et écriture
+// d'achat dans la même transaction ; plus de brouillon ni de validation.
+const creer = async ({ tenantId, userId, body, sens = 'fournisseur' }) => {
+  const registre = sensDe(sens) === 'fournisseur';
+  const piece = registre ? lirePiece(body) : null;
+  if (registre) await preparerComptabilite(tenantId, userId, date(body?.date_facture, 'Date', { obligatoire: true }));
+  return enTransaction(async (transaction) => {
   const s = await lireSaisie(tenantId, body, transaction, sensDe(sens));
   await verifierDoublon(tenantId, s, null, transaction);
   const [[f]] = await X(
@@ -492,10 +550,19 @@ const creer = ({ tenantId, userId, body, sens = 'fournisseur' }) => enTransactio
     if (s.sens !== 'fournisseur') throw new ErreurAchat(400, 'La lecture automatique concerne les factures fournisseurs.');
     await extractions.rattacher(transaction, tenantId, body.extraction_id, f.id);
   }
+  if (registre) {
+    await enregistrerPiece(transaction, tenantId, f.id, piece);
+    const v = await validerDans(transaction, { tenantId, userId, fid: f.id, sens: 'fournisseur', controleAuteur: false });
+    await X(`INSERT INTO audit_log (tenant_id, user_id, action, entite, entite_id, nouvelle_valeur)
+             VALUES (:tenantId, :userId, 'FACTURE_FOURNISSEUR_ENREGISTREE', 'fin_factures', :fid, CAST(:v AS jsonb))`,
+    { tenantId, userId, fid: String(f.id), v: JSON.stringify({ numero: v.numero, reference: s.reference, tiers: s.tiers.nom, ttc: mt(s.ttc) }) }, { transaction });
+    return { id: String(f.id), numero: v.numero, statut: v.statut };
+  }
   if (body.soumettre) await X(`UPDATE fin_factures SET statut = 'a_valider', soumis_par = :userId, soumis_le = NOW() WHERE id = :fid`,
     { userId, fid: f.id }, { transaction });
   return { id: String(f.id) };
-});
+  });
+};
 
 const verrouiller = async (tenantId, fid, transaction, sens = 'fournisseur') => {
   const [f] = await Q(`SELECT * FROM fin_factures WHERE id = :fid AND tenant_id = :tenantId AND sens = :sens FOR UPDATE`,
@@ -504,7 +571,11 @@ const verrouiller = async (tenantId, fid, transaction, sens = 'fournisseur') => 
   return f;
 };
 
-const modifier = ({ tenantId, userId, id: idBrut, body, sens = 'fournisseur' }) => enTransaction(async (transaction) => {
+const modifier = async ({ tenantId, userId, id: idBrut, body, sens = 'fournisseur' }) => {
+  const registre = sensDe(sens) === 'fournisseur';
+  const piece = registre ? lirePiece(body) : null;
+  if (registre) await preparerComptabilite(tenantId, userId, date(body?.date_facture, 'Date', { obligatoire: true }));
+  return enTransaction(async (transaction) => {
   const fid = id(idBrut, 'Facture');
   const f = await verrouiller(tenantId, fid, transaction, sens);
   if (!['brouillon', 'a_valider'].includes(f.statut)) throw new ErreurAchat(409, 'Une facture validée ou annulée ne se modifie plus.');
@@ -521,14 +592,23 @@ const modifier = ({ tenantId, userId, id: idBrut, body, sens = 'fournisseur' }) 
     categorieId: s.cat.id, activiteId: s.activiteId, objet: s.objet, observations: s.observations,
     ht: mt(s.ht), tva: mt(s.tva), ttc: mt(s.ttc) }, { transaction });
   await ecrireLignes(transaction, tenantId, fid, s.lignes);
+  // Registre des achats (090) : un brouillon d'avant, une fois corrigé, est enregistré.
+  if (registre) {
+    await enregistrerPiece(transaction, tenantId, fid, piece);
+    const v = await validerDans(transaction, { tenantId, userId, fid, sens: 'fournisseur', controleAuteur: false });
+    return { id: String(fid), numero: v.numero, statut: v.statut };
+  }
   if (body.soumettre) await X(`UPDATE fin_factures SET statut = 'a_valider', soumis_par = :userId, soumis_le = NOW() WHERE id = :fid`,
     { userId, fid }, { transaction });
   return { id: String(fid) };
-});
+  });
+};
 
 const supprimer = ({ tenantId, id: idBrut, sens = 'fournisseur' }) => enTransaction(async (transaction) => {
   const fid = id(idBrut, 'Facture');
   const f = await verrouiller(tenantId, fid, transaction, sens);
+  // 090 : une facture fournisseur saisie ne se supprime jamais (numérotation tracée).
+  if (f.sens === 'fournisseur') throw new ErreurAchat(409, 'Une facture fournisseur saisie ne se supprime pas : annulez-la avec un motif, elle reste au registre.');
   if (!['brouillon', 'a_valider'].includes(f.statut)) throw new ErreurAchat(409, 'Une facture validée ne se supprime pas : annulez-la avec un motif.');
   await extractions.liberer(transaction, fid);      // la pièce lue redevient « à vérifier »
   await X('DELETE FROM fin_factures WHERE id = :fid', { fid }, { transaction });
@@ -686,10 +766,17 @@ const valider = async ({ tenantId, userId, id: idBrut, sens: sensBrut = 'fournis
   if (apercu.type === 'proforma') throw new ErreurAchat(409, 'Une proforma ne se valide pas : émettez-la, puis transformez-la en facture.');
   await preparerComptabilite(tenantId, userId, apercu.d);
   const identite = sens === 'client' ? await identiteFigee(tenantId) : null;
-  return enTransaction(async (transaction) => {
+  // Registre des achats (090) : une facture fournisseur restée en brouillon d'avant
+  // s'enregistre sans contrôle de l'auteur (plus d'étape de validation).
+  return enTransaction((transaction) => validerDans(transaction, { tenantId, userId, fid, sens, identite, controleAuteur: sens === 'client' }));
+};
+
+// Validation (ou enregistrement direct d'une facture fournisseur, 090) : numéro et écriture.
+const validerDans = async (transaction, { tenantId, userId, fid, sens, identite = null, controleAuteur = true }) => {
+    const P = SENS[sens];
     const f = await verrouiller(tenantId, fid, transaction, sens);
     if (!['brouillon', 'a_valider'].includes(f.statut)) throw new ErreurAchat(409, 'Cette facture est déjà validée ou annulée.');
-    if (f.cree_par && f.cree_par === userId) {
+    if (controleAuteur && f.cree_par && f.cree_par === userId) {
       throw new ErreurAchat(403, `Vous avez ${sens === 'client' ? 'établi' : 'saisi'} cette facture : une autre personne habilitée doit la valider.`);
     }
     const [cat] = await Q('SELECT type_achat FROM fin_categories WHERE id = :c', { c: f.categorie_id }, { transaction });
@@ -724,7 +811,6 @@ const valider = async ({ tenantId, userId, id: idBrut, sens: sensBrut = 'fournis
     const ecritureId = await ecrireEcriture(transaction, { tenantId, origineType: 'fin_facture', origineId: fid, journalId: journal.id,
       dateIso, reference: numero, libelle, lignes: lEcr, validePar: userId, creePar: f.cree_par });
     return { statut: 'validee', numero, ecriture_id: ecritureId };
-  });
 };
 
 const annuler = async (o) => {
@@ -738,6 +824,12 @@ const annulerSansSync = ({ tenantId, userId, id: idBrut, body, sens = 'fournisse
   const fid = id(idBrut, 'Facture');
   const motif = texte(body?.motif, 500, 'Motif de l\'annulation', { obligatoire: true });
   const f = await verrouiller(tenantId, fid, transaction, sens);
+  // 090 : un brouillon fournisseur d'avant le registre s'annule aussi (il ne se supprime plus) ; sans écriture.
+  if (f.sens === 'fournisseur' && ['brouillon', 'a_valider'].includes(f.statut)) {
+    await X(`UPDATE fin_factures SET statut = 'annulee', annule_par = :userId, annule_le = NOW(), motif_annulation = :motif WHERE id = :fid`,
+      { userId, motif, fid }, { transaction });
+    return { statut: 'annulee', extourne_id: null, reglements_retires: false };
+  }
   if (f.statut !== 'validee') throw new ErreurAchat(409, 'Seul un document validé ou émis s\'annule (un brouillon se supprime).');
   const [{ hc }] = await Q(`SELECT count(*)::int AS hc FROM fin_reglements_hors_caisse WHERE facture_type = 'fin' AND facture_id = :fid AND statut = 'valide'`,
     { fid }, { transaction });
@@ -751,6 +843,11 @@ const annulerSansSync = ({ tenantId, userId, id: idBrut, body, sens = 'fournisse
   await X(`UPDATE fin_factures SET statut = 'annulee', annule_par = :userId, annule_le = NOW(), motif_annulation = :motif WHERE id = :fid`,
     { userId, motif, fid }, { transaction });
   const [, meta] = await X(`DELETE FROM fin_reglement_affectations WHERE facture_type = 'fin' AND facture_id = :fid`, { fid }, { transaction });
+  // 090 : les paiements autorisés et pas encore payés tombent avec la facture. La pièce lue reste
+  // attachée à la facture annulée (trace) ; elle peut être redéposée pour la facture corrigée.
+  await X(`UPDATE fin_ordres_paiement SET statut = 'annule', traite_par = :userId, traite_le = NOW(), motif = :m
+            WHERE facture_type = 'fin' AND facture_id = :fid AND statut = 'en_attente'`,
+  { userId, fid, m: `Facture annulée : ${motif}`.slice(0, 500) }, { transaction });
   const extourne = await extournerOrigine(transaction, tenantId, 'fin_facture', fid, userId, `Facture ${f.numero} annulée : ${motif}`);
   return { statut: 'annulee', extourne_id: extourne, reglements_retires: Boolean(meta?.rowCount) };
 });
@@ -1119,7 +1216,7 @@ const horsCaisseEnAttente = (tenantId) => Q(
     WHERE h.tenant_id = :tenantId AND h.statut = 'propose' ORDER BY h.propose_le`, { tenantId });
 
 module.exports = {
-  ErreurAchat, traduire, referentiels, lister, lire, creer, modifier, supprimer, soumettre, renvoyer, valider, annuler,
+  ErreurAchat, traduire, referentiels, lister, lire, piece, creer, modifier, supprimer, soumettre, renvoyer, valider, annuler,
   imputer, synchroniserCommercial, reglerParCaisse, retirerReglement, sortiesDisponibles, facturesOuvertes, echeancier,
   emettreProforma, transformerProforma, payer, proposerHorsCaisse, deciderHorsCaisse, retirerHorsCaisse, horsCaisseEnAttente,
   calculLigne, SENS,

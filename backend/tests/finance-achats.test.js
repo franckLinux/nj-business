@@ -11,6 +11,10 @@
 // en charge), plafonds (sortie, reste à payer, bon fournisseur) ; avoir limité à
 // la facture ; sortie annulée en caisse = règlement caduc ; annulation avec
 // extourne ; facture de NJ COMMERCIAL imputée puis annulée ; isolement des clients.
+// Registre des achats (090) : la saisie enregistre (numéro et écriture), montant
+// global HT + TVA sans quantités, pièce jointe, aucune suppression ; paiement
+// autorisé par le directeur seul, payé par la caissière (sortie à son nom, sans
+// contrôle budgétaire, bon de sortie) ; dettes par fournisseur et par facture.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
@@ -112,6 +116,7 @@ after(async () => {
     await cx.query("SET LOCAL app.journal_maintenance = 'on'");
     const ids = [C.a.tenant, C.b.tenant].filter(Boolean);
     await cx.query('DELETE FROM fin_reglement_affectations WHERE tenant_id = ANY($1::uuid[])', [ids]);
+    await cx.query('DELETE FROM fin_ordres_paiement WHERE tenant_id = ANY($1::uuid[])', [ids]);
     await cx.query('DELETE FROM fin_imputations_externes WHERE tenant_id = ANY($1::uuid[])', [ids]);
     await cx.query('DELETE FROM fin_ecritures WHERE tenant_id = ANY($1::uuid[])', [ids]);
     await cx.query('DELETE FROM fin_factures WHERE tenant_id = ANY($1::uuid[])', [ids]);
@@ -137,12 +142,16 @@ after(async () => {
   await pool.end();
 });
 
-test('Saisie : le caissier enregistre, échéance du fournisseur, doublon refusé', async () => {
+test('Saisie : le caissier enregistre (numéro et écriture aussitôt), échéance du fournisseur, doublon refusé', async () => {
+  // Mauvaise classe de compte pour la catégorie : refusée, aucun numéro consommé.
+  const mauvais = await appel('POST', '/finance/achats', 'a', 'cai', facture({ reference: 'FA-X', lignes: [{ designation: 'X', quantite: 1, prix_unitaire: 10, compte: '2441' }] }));
+  assert.equal(mauvais.status, 400);
   const r = await appel('POST', '/finance/achats', 'a', 'cai', facture());
   assert.equal(r.status, 201, r.message);
   F.f1 = r.data.id;
+  assert.equal(r.data.numero, `FFR-${AN}-00001`, 'numéro du registre attribué à l\'enregistrement');
   const d = (await appel('GET', `/finance/achats/fin/${F.f1}`, 'a', 'cai')).data;
-  assert.equal(d.facture.statut, 'brouillon');
+  assert.equal(d.facture.statut, 'validee');
   assert.equal(Number(d.facture.total_ht), 100000);
   assert.equal(Number(d.facture.total_taxes), 19250);
   assert.equal(Number(d.facture.total_ttc), 119250);
@@ -152,37 +161,29 @@ test('Saisie : le caissier enregistre, échéance du fournisseur, doublon refus�
   assert.equal(doublon.status, 409);
   assert.match(doublon.message, /déjà enregistrée/);
   assert.equal(doublon.data.doublon.id, F.f1);
-  // Mauvaise classe de compte pour la catégorie.
-  const mauvais = await appel('POST', '/finance/achats', 'a', 'cai', facture({ reference: 'FA-X', lignes: [{ designation: 'X', quantite: 1, prix_unitaire: 10, compte: '2441' }] }));
-  assert.equal(mauvais.status, 400);
-  assert.equal((await appel('POST', `/finance/achats/fin/${F.f1}/soumettre`, 'a', 'cai')).status, 200);
+  assert.equal((await appel('POST', `/finance/achats/fin/${F.f1}/soumettre`, 'a', 'cai')).status, 409, 'plus de brouillon à soumettre');
 });
 
-test('Validation : jamais par le caissier ni par l\'auteur ; écriture 6051 / 4452 / 401', async () => {
-  assert.equal((await appel('POST', `/finance/achats/fin/${F.f1}/valider`, 'a', 'cai')).status, 403);
-  const propre = await appel('POST', '/finance/achats', 'a', 'cpt', facture({ reference: 'FA-002' }));
-  assert.equal(propre.status, 201, propre.message);
-  const auto = await appel('POST', `/finance/achats/fin/${propre.data.id}/valider`, 'a', 'cpt');
-  assert.equal(auto.status, 403);
-  assert.match(auto.message, /autre personne/);
-  assert.equal((await appel('DELETE', `/finance/achats/fin/${propre.data.id}`, 'a', 'cpt')).status, 200);
-
-  const v = await appel('POST', `/finance/achats/fin/${F.f1}/valider`, 'a', 'dir');
-  assert.equal(v.status, 200, v.message);
-  assert.equal(v.data.numero, `FFR-${AN}-00001`);
+test('Enregistrement : écriture 6051 / 4452 / 401 ; jamais de suppression, numérotation continue', async () => {
+  assert.equal((await appel('POST', `/finance/achats/fin/${F.f1}/valider`, 'a', 'dir')).status, 409, 'déjà enregistrée');
+  assert.equal((await appel('DELETE', `/finance/achats/fin/${F.f1}`, 'a', 'cpt')).status, 409, 'une facture fournisseur ne se supprime pas');
+  await assert.rejects(sql('DELETE FROM fin_factures WHERE id = $1', [F.f1]), /FACTURE_NON_SUPPRIMABLE/, 'verrou en base');
   assert.deepEqual(await lignesEcriture('fin_facture', F.f1), ['6051 D100000', '4452 D19250', '401 C119250 T']);
   const [e] = await sql(`SELECT e.statut, j.code FROM fin_ecritures e JOIN fin_journaux j ON j.id = e.journal_id WHERE origine_type = 'fin_facture' AND origine_id = $1`, [F.f1]);
   assert.deepEqual([e.statut, e.code], ['validee', 'AC']);
   assert.equal((await appel('PUT', `/finance/achats/fin/${F.f1}`, 'a', 'cpt', facture())).status, 409, 'validée : intangible');
   const dettes = await appel('GET', '/finance/dettes', 'a', 'cpt');
   assert.equal(Number(dettes.data.lignes.find((t) => t.id === F.fourn).solde), 119250);
+  const deux = await appel('POST', '/finance/achats', 'a', 'cpt', facture({ reference: 'FA-002' }));
+  assert.equal(deux.status, 201, deux.message);
+  assert.equal(deux.data.numero, `FFR-${AN}-00002`);
+  F.f2 = deux.data.id;
 });
 
 test('Immobilisation : 2441 / 4451 / 481', async () => {
   const r = await appel('POST', '/finance/achats', 'a', 'cai', facture({ tiers_id: F.autre, reference: 'IMMO-1', categorie_id: F.cat.IMMO_MAT,
     lignes: [{ designation: 'Photocopieur', quantite: 1, prix_unitaire: 800000, taxe_id: F.tva }] }));
   assert.equal(r.status, 201, r.message);
-  assert.equal((await appel('POST', `/finance/achats/fin/${r.data.id}/valider`, 'a', 'cpt')).status, 200);
   assert.deepEqual(await lignesEcriture('fin_facture', r.data.id), ['2441 D800000', '4451 D154000', '481 C954000 T']);
   F.immo = r.data.id;
 });
@@ -215,17 +216,12 @@ test('Règlement partiel par la caisse : part réglée au 401, le reste en charg
 test('Avoir : limité à la facture, réduit le reste, écriture inverse', async () => {
   const trop = await appel('POST', '/finance/achats', 'a', 'cai', facture({ type: 'avoir', facture_origine_id: F.f1, reference: 'AV-99',
     lignes: [{ designation: 'Retour', quantite: 1, prix_unitaire: 200000, taxe_id: F.tva }] }));
-  assert.equal(trop.status, 201);
-  const refus = await appel('POST', `/finance/achats/fin/${trop.data.id}/valider`, 'a', 'cpt');
-  assert.equal(refus.status, 400);
-  assert.match(refus.message, /dépasse/);
-  await appel('DELETE', `/finance/achats/fin/${trop.data.id}`, 'a', 'cai');
+  assert.equal(trop.status, 400, 'refusé à l\'enregistrement');
+  assert.match(trop.message, /dépasse/);
   const av = await appel('POST', '/finance/achats', 'a', 'cai', facture({ type: 'avoir', facture_origine_id: F.f1, reference: 'AV-01',
     lignes: [{ designation: 'Remise sur classeurs', quantite: 1, prix_unitaire: 10000, taxe_id: F.tva }] }));
   assert.equal(av.status, 201, av.message);
-  const v = await appel('POST', `/finance/achats/fin/${av.data.id}/valider`, 'a', 'cpt');
-  assert.equal(v.status, 200, v.message);
-  assert.equal(v.data.numero, `AVF-${AN}-00001`);
+  assert.equal(av.data.numero, `AVF-${AN}-00001`);
   assert.deepEqual(await lignesEcriture('fin_facture', av.data.id), ['6051 C10000', '4452 C1925', '401 D11925 T']);
   assert.equal(Number((await appel('GET', `/finance/achats/fin/${F.f1}`, 'a', 'cai')).data.reste), 57325);
   F.avoir = av.data.id;
@@ -330,8 +326,7 @@ test('Échéancier et isolement des clients', async () => {
 test('Tiers payeur (087) : la facture est réglée par un tiers, le directeur valide, D 401 / C compte du tiers payeur', async () => {
   const [{ id: bailleur }] = await sql(`INSERT INTO registre_tiers (tenant_id, type, nom) VALUES ($1, 'client', 'Fondation Partenaire') RETURNING id::text`, [C.a.tenant]);
   const r = await appel('POST', '/finance/achats', 'a', 'cai', facture({ reference: 'FA-TP1' }));
-  await appel('POST', `/finance/achats/fin/${r.data.id}/soumettre`, 'a', 'cai');
-  assert.equal((await appel('POST', `/finance/achats/fin/${r.data.id}/valider`, 'a', 'dir')).status, 200);
+  assert.equal(r.status, 201, r.message);
   const base = { nature: 'tiers_payeur', facture_type: 'fin', facture_id: r.data.id, date: `${AN}-03-20`, montant: 119250, compte: '458', reference: 'VIR-778' };
   assert.equal((await appel('POST', '/finance/reglements/hors-caisse', 'a', 'cpt', { ...base })).status, 400, 'tiers payeur obligatoire');
   assert.equal((await appel('POST', '/finance/reglements/hors-caisse', 'a', 'cpt', { ...base, tiers_id: F.fourn })).status, 400, 'pas le fournisseur lui-même');
@@ -354,4 +349,116 @@ test('Types d\'achat (088) : le tableau filtre par type d\'achat configuré', as
   assert.ok(fourn.factures.length > 0);
   assert.ok(fourn.factures.every((x) => x.categorie_id === F.cat.FOURN));
   assert.ok(fourn.factures.length < tous.factures.length);
+});
+
+// ── Registre des achats et autorisation de paiement (090) ──────────────────
+test('Registre (090) : montant global HT + TVA sans quantités, pièce jointe', async () => {
+  const pdf = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n').toString('base64');
+  const base = { tiers_id: F.autre, date_facture: `${AN}-05-02`, categorie_id: F.cat.FOURN, objet: 'Entretien du véhicule' };
+  assert.equal((await appel('POST', '/finance/achats', 'a', 'cai', { ...base, reference: 'GL-0', montant_ht: 0, montant_tva: 0 })).status, 400, 'montant nul');
+  const r = await appel('POST', '/finance/achats', 'a', 'cai', { ...base, reference: 'GL-500', montant_ht: 250000, montant_tva: 48125,
+    nom_fichier: 'gl-500.pdf', data_base64: pdf });
+  assert.equal(r.status, 201, r.message);
+  assert.match(r.data.numero, new RegExp(`^FFR-${AN}-\\d{5}$`));
+  F.g = r.data.id;
+  const d = (await appel('GET', `/finance/achats/fin/${F.g}`, 'a', 'cpt')).data;
+  assert.equal(Number(d.facture.total_ttc), 298125);
+  assert.equal(d.lignes.length, 1);
+  assert.equal(Number(d.lignes[0].quantite), 1);
+  assert.equal(d.lignes[0].designation, 'Entretien du véhicule');
+  assert.ok(d.a_piece);
+  assert.deepEqual(await lignesEcriture('fin_facture', F.g), ['6051 D250000', '4452 D48125', '401 C298125 T']);
+  const p = await fetch(`${BASE}/finance/achats/fin/${F.g}/piece`, { headers: { Authorization: `Bearer ${C.a.u.cpt.token}` } });
+  assert.equal(p.status, 200);
+  assert.match(p.headers.get('content-type'), /pdf/);
+  const sansTva = await appel('POST', '/finance/achats', 'a', 'cai', { ...base, reference: 'GL-501', montant_ht: 15000 });
+  assert.equal(sansTva.status, 201, sansTva.message);
+  assert.deepEqual(await lignesEcriture('fin_facture', sansTva.data.id), ['6051 D15000', '401 C15000 T']);
+  F.g2 = sansTva.data.id;
+});
+
+test('Autorisation de paiement (090) : le directeur seul, plafonnée au reste', async () => {
+  const autoriser = (qui, extra = {}) => appel('POST', '/finance/ordres-paiement', 'a', qui, { facture_type: 'fin', facture_id: F.g, ...extra });
+  assert.equal((await autoriser('cpt', { montant: 100000 })).status, 403);
+  assert.equal((await autoriser('cai', { montant: 100000 })).status, 403);
+  const trop = await autoriser('dir', { montant: 400000 });
+  assert.equal(trop.status, 409);
+  assert.match(trop.message, /dépasse le reste/);
+  const o1 = await autoriser('dir', { montant: 200000, instructions: 'Payer en espèces contre reçu' });
+  assert.equal(o1.status, 201, o1.message);
+  assert.equal(o1.data.statut, 'en_attente');
+  F.o1 = o1.data.id;
+  const o2 = await autoriser('dir');
+  assert.equal(o2.status, 201, o2.message);
+  assert.equal(Number(o2.data.montant), 98125, 'par défaut : le reste non encore autorisé');
+  assert.equal((await autoriser('dir')).status, 409, 'tout est déjà autorisé');
+  const liste = (await appel('GET', '/finance/achats/a-autoriser', 'a', 'dir')).data;
+  assert.ok(liste.peut_autoriser);
+  const ligne = liste.factures.find((f) => f.id === F.g);
+  assert.deepEqual([Number(ligne.autorise), Number(ligne.a_autoriser)], [298125, 0]);
+  assert.equal((await appel('POST', `/finance/ordres-paiement/${o2.data.id}/retirer`, 'a', 'dir', {})).status, 400, 'motif obligatoire');
+  assert.equal((await appel('POST', `/finance/ordres-paiement/${o2.data.id}/retirer`, 'a', 'cpt', { motif: 'x' })).status, 403);
+  assert.equal((await appel('POST', `/finance/ordres-paiement/${o2.data.id}/retirer`, 'a', 'dir', { motif: 'Attendre la livraison' })).status, 200);
+  assert.equal((await appel('POST', `/finance/ordres-paiement/${o2.data.id}/retirer`, 'a', 'dir', { motif: 'Encore' })).status, 409);
+  await assert.rejects(sql('DELETE FROM fin_ordres_paiement WHERE id = $1', [o2.data.id]), /ORDRE_NON_SUPPRIMABLE/);
+});
+
+test('Paiement par la caissière (090) : sortie à son nom sans contrôle budgétaire, facture réglée, bon de sortie', async () => {
+  await sql(`INSERT INTO journal (tenant_id, date, mois, annee, type_caisse, rubrique_code, intitule, entree, sortie, journal_id, created_by)
+             VALUES ($1, $2, 'Janvier', $3, 'especes', 'ACH', 'Fonds de caisse', 5000000, 0, $4, $5)`, [C.a.tenant, `${AN}-01-05`, AN, C.a.caisse, C.a.u.cai.id]);
+  const attente = (await appel('GET', '/finance/ordres-paiement?statut=en_attente', 'a', 'cai')).data;
+  assert.ok(attente.ordres.some((o) => o.id === F.o1 && o.tiers_nom === 'Garage du Centre'));
+  assert.ok((await appel('GET', '/finance/ordres-paiement/count', 'a', 'cai')).data.count >= 1);
+  const corps = { journal_id: C.a.caisse, rubrique_code: 'ACH' };
+  const moi = await appel('POST', `/finance/ordres-paiement/${F.o1}/payer`, 'a', 'dir', corps);
+  assert.equal(moi.status, 403, 'le directeur qui a autorisé ne paie pas lui-même');
+  const p = await appel('POST', `/finance/ordres-paiement/${F.o1}/payer`, 'a', 'cai', corps);
+  assert.equal(p.status, 201, p.message);
+  const [m] = await sql('SELECT sortie::numeric AS sortie, created_by, tiers_id::text AS tiers FROM journal WHERE id = $1', [p.data.mouvement_id]);
+  assert.deepEqual([Number(m.sortie), m.created_by, m.tiers], [200000, C.a.u.cai.id, F.autre]);
+  assert.equal((await sql(`SELECT count(*)::int AS n FROM mouvements_attente WHERE tenant_id = $1 AND sortie = 200000`, [C.a.tenant]))[0].n, 0, 'pas de contrôle budgétaire');
+  const d = (await appel('GET', `/finance/achats/fin/${F.g}`, 'a', 'cpt')).data;
+  assert.equal(Number(d.reste), 98125);
+  assert.equal(d.ordres_paiement.find((o) => o.id === F.o1).statut, 'execute');
+  assert.deepEqual(await lignesEcriture('journal', p.data.mouvement_id), ['401 D200000 T', '5711 C200000']);
+  assert.equal((await appel('POST', `/finance/ordres-paiement/${F.o1}/payer`, 'a', 'cai', corps)).status, 409, 'déjà payé');
+  const bon = await fetch(`${BASE}/finance/ordres-paiement/${F.o1}/bon`, { headers: { Authorization: `Bearer ${C.a.u.cai.token}` } });
+  assert.equal(bon.status, 200);
+  assert.match(bon.headers.get('content-type'), /pdf/);
+  await assert.rejects(sql(`UPDATE fin_ordres_paiement SET statut = 'annule', traite_le = NOW() WHERE id = $1`, [F.o1]), /ORDRE_TRAITE/);
+  // Un ordre ne se paie que par sa saisie : montant différent refusé à la caisse.
+  const o = await appel('POST', '/finance/ordres-paiement', 'a', 'dir', { facture_type: 'fin', facture_id: F.g2 });
+  assert.equal(o.status, 201, o.message);
+  const autre = await appel('POST', '/journal', 'a', 'cai', { date: `${AN}-12-01`, mois: 'Decembre', annee: AN, journal_id: C.a.caisse, rubrique_code: 'ACH',
+    intitule: 'Paiement', entree: 0, sortie: 1000, ordre_paiement_id: o.data.id });
+  assert.equal(autre.status, 409);
+  assert.match(autre.message, /15 000/);
+  F.o3 = o.data.id;
+});
+
+test('Refus par la caisse, annulation de la facture : les paiements en attente tombent', async () => {
+  assert.equal((await appel('POST', `/finance/ordres-paiement/${F.o3}/refuser`, 'a', 'cai', {})).status, 400, 'motif obligatoire');
+  const r = await appel('POST', `/finance/ordres-paiement/${F.o3}/refuser`, 'a', 'cai', { motif: 'Fournisseur absent' });
+  assert.equal(r.status, 200, r.message);
+  const o = await appel('POST', '/finance/ordres-paiement', 'a', 'dir', { facture_type: 'fin', facture_id: F.f2 });
+  assert.equal(o.status, 201, o.message);
+  const an = await appel('POST', `/finance/achats/fin/${F.f2}/annuler`, 'a', 'cpt', { motif: 'Facture en double' });
+  assert.equal(an.status, 200, an.message);
+  const [x] = await sql('SELECT statut FROM fin_ordres_paiement WHERE id = $1', [o.data.id]);
+  assert.equal(x.statut, 'annule');
+  const liste = (await appel('GET', '/finance/achats?filtre=annulees', 'a', 'cpt')).data;
+  const ann = liste.factures.find((f) => f.id === F.f2);
+  assert.deepEqual([ann.numero, ann.statut], [`FFR-${AN}-00002`, 'annulee'], 'la facture annulée reste au registre avec son numéro');
+});
+
+test('Dettes fournisseurs (090) : total, par fournisseur, factures non payées', async () => {
+  await appel('POST', '/finance/ordres-paiement', 'a', 'dir', { facture_type: 'fin', facture_id: F.g, montant: 40000 });
+  const d = await appel('GET', '/finance/achats/dettes', 'a', 'cpt');
+  assert.equal(d.status, 200, d.message);
+  const garage = d.data.fournisseurs.find((x) => x.tiers_id === F.autre);
+  const g = garage.factures.find((f) => f.id === F.g);
+  assert.deepEqual([Number(g.total_ttc), Number(g.paye), Number(g.reste), Number(g.autorise)], [298125, 200000, 98125, 40000]);
+  assert.equal(Number(garage.reste), garage.factures.reduce((t, f) => t + Number(f.reste), 0));
+  assert.equal(Number(d.data.total), d.data.fournisseurs.reduce((t, x) => t + Number(x.reste), 0));
+  assert.equal((await appel('GET', '/finance/achats/dettes', 'b', 'dir')).data.fournisseurs.length, 0);
 });

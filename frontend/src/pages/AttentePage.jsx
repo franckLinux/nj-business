@@ -5,6 +5,7 @@ import { api } from '@/lib/api';
 import { fmt } from '@/lib/format';
 import MouvementAttenteCard from '@/components/MouvementAttenteCard';
 import DemandesAnnulation from '@/components/DemandesAnnulation';
+import FacturesAPayer from '@/components/FacturesAPayer';
 
 // Reprend loadMouvementsAttentePage() de legacy/js/app.js (l. 2552-2593) —
 // vue directeur de toutes les dépenses bloquées (RG-03/04/06), tous mois
@@ -12,10 +13,12 @@ import DemandesAnnulation from '@/components/DemandesAnnulation';
 
 export default function AttentePage() {
   const { can } = useApp();
+  // 090 : la caisse paie ici les factures fournisseurs dont le directeur a autorisé le paiement.
   return (
     <>
+      {can('journal.create') && <FacturesAPayer />}
       {can('journal.annuler') && <DemandesAnnulation />}
-      <DepensesEnAttente />
+      {can('journal.validate') && <DepensesEnAttente />}
     </>
   );
 }

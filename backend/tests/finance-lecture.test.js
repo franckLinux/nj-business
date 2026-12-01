@@ -215,7 +215,7 @@ test('Photo et PDF scanné : lus par OCR, une pièce à la fois', async () => {
   assert.ok(p.traite_le <= sc.traite_le, 'lues dans l\'ordre du dépôt, l\'une après l\'autre');
 });
 
-test('Facture créée après vérification : lecture utilisée, pièce sur la facture, redépôt refusé ; brouillon supprimé = pièce à revoir', async () => {
+test('Facture créée après vérification : lecture utilisée, pièce sur la facture, redépôt refusé ; facture annulée = pièce redéposable', async () => {
   const e = (await appel('GET', `/finance/achats/extractions/${F.e1}`, 'a', 'cai')).data;
   const corps = {
     extraction_id: F.e1, tiers_id: e.champs.fournisseur.valeur.id, reference: e.champs.reference.valeur,
@@ -234,11 +234,16 @@ test('Facture créée après vérification : lecture utilisée, pièce sur la fa
   const redepot = await deposer('a', 'cai', await pdfNumerique(), 'encore.pdf');
   assert.equal(redepot.status, 409);
   assert.equal(redepot.data.doublon.id, f.data.id);
-  // Brouillon supprimé : la pièce redevient à vérifier.
-  assert.equal((await appel('DELETE', `/finance/achats/fin/${f.data.id}`, 'a', 'cai')).status, 200);
+  // Registre des achats (090) : la facture enregistrée ne se supprime pas ; annulée avec un
+  // motif, elle garde sa pièce (trace) et la même pièce peut être redéposée pour la refaire.
+  assert.equal(fiche.facture.statut, 'validee', 'enregistrée dès la saisie');
+  assert.equal((await appel('DELETE', `/finance/achats/fin/${f.data.id}`, 'a', 'cai')).status, 409);
+  assert.equal((await appel('POST', `/finance/achats/fin/${f.data.id}/annuler`, 'a', 'cpt', { motif: 'Mauvaise catégorie' })).status, 200);
   const apres = (await appel('GET', `/finance/achats/extractions/${F.e1}`, 'a', 'cai')).data;
-  assert.equal(apres.statut, 'a_verifier');
-  assert.equal(apres.facture_id, null);
+  assert.equal(apres.statut, 'utilisee');
+  const nouveau = await deposer('a', 'cai', await pdfNumerique(), 'refaite.pdf');
+  assert.equal(nouveau.status, 202, nouveau.message);
+  assert.equal((await attendreLecture('a', nouveau.data.id)).statut, 'a_verifier');
 });
 
 test('Abandon : seule une lecture à vérifier ou en échec ; la pièce abandonnée peut être redéposée', async () => {

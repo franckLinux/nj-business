@@ -277,7 +277,7 @@ test('Fournisseur : « Enregistrer le paiement » crée la sortie de caisse (D 4
   const f = await appel('POST', '/finance/achats', 'a', 'cai', { tiers_id: F.associe, reference: 'NF-9', date_facture: JOUR, categorie_id: cat,
     lignes: [{ designation: 'Fournitures avancées par l\'associé', quantite: 1, prix_unitaire: 300000 }] });
   assert.equal(f.status, 201, f.message);
-  assert.equal((await appel('POST', `/finance/achats/fin/${f.data.id}/valider`, 'a', 'cpt')).status, 200);
+  assert.ok(f.data.numero, 'registre des achats (090) : enregistrée dès la saisie');
   // 200 000 en caisse (encaissement précédent) : une sortie de 300 000 rendrait la caisse négative.
   const neg = await appel('POST', '/finance/reglements/paiement', 'a', 'cai',
     { facture_type: 'fin', facture_id: f.data.id, journal_id: C.a.caisse, date: JOUR, montant: 300000, rubrique_code: 'ACH' });

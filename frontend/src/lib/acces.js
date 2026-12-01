@@ -12,7 +12,7 @@ export const PAGE_PERMS = {
   '/previsions':     ['previsions.view', 'budget.view'],
   '/appel-fonds':    ['appel_fonds.view', 'banque.view'],
   '/compte-emploi':  'rapport.view',
-  '/attente':        'journal.validate',
+  '/attente':        { any: ['journal.validate', 'journal.create'] },   // 090 : la caisse y paie les factures autorisées
   '/activites':      'rapport.view',
   // Contrôle comptable (041) : menu réservé au comptable / contrôleur et au directeur.
   // 25/10/2026 : l'entrée de menu est « Contrôle de régularité formelle » ;
@@ -26,7 +26,7 @@ export const PAGE_PERMS = {
   // NJ FINANCE (F4, 078) : clients et fournisseurs.
   '/finance/tiers':    'finance.tiers.voir',
   '/finance/creances': 'finance.tiers.voir',
-  '/finance/dettes':   'finance.tiers.voir',
+  '/finance/dettes':   { any: ['finance.achats.voir', 'finance.tiers.voir'] },
   // NJ FINANCE (F6, 080) : achats.
   '/finance/achats':            'finance.achats.voir',
   '/finance/achats/nouvelle':   'finance.achats.saisir',
@@ -42,6 +42,7 @@ export const PAGE_PERMS = {
   // Missions (087) : PME et ONG.
   '/finance/missions':          { any: ['finance.missions.voir', 'finance.missions.demander'] },
   '/finance/missions/nouvelle': 'finance.missions.demander',
+  '/finance/achats/autorisations': 'finance.achats.voir',
   '/finance/impots':            { any: ['finance.impots.voir', 'finance.impots.saisir'] },
   // Tableau des contrôles (27/11/2026) : qui contrôle ou valide quelque chose.
   '/finance/controles': { any: ['controle.view', 'finance.achats.valider', 'finance.ventes.valider', 'journal.validate', 'justificatifs.valider', 'finance.missions.voir'] },
