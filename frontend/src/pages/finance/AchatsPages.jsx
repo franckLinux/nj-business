@@ -919,24 +919,37 @@ export function FacturesAAutoriserPage() {
   );
 }
 
-// Dettes fournisseurs (090) : montant global, par fournisseur, et factures non payées de chacun.
+// Dettes fournisseurs (090) : montant global, par fournisseur ; pour chacun, ses factures
+// non payées et ses factures déjà payées (période), avec le détail des règlements.
 export function DettesFournisseursPage() {
+  const an = new Date().getFullYear();
+  const [du, setDu] = useState(`${an}-01-01`);
+  const [au, setAu] = useState(`${an}-12-31`);
   const [d, setD] = useState(null);
   const [erreur, setErreur] = useState('');
   const [ouvert, setOuvert] = useState(null);
-  useEffect(() => { api.get('/finance/achats/dettes').then((r) => (r?.error ? setErreur(r.error) : setD(r))); }, []);
-  const exporter = () => exporterExcel(`Dettes_fournisseurs_${d.au}`, ['Fournisseur', 'N°', 'Référence', 'Date', 'Échéance', 'TTC', 'Payé', 'Reste à payer', 'Autorisé', 'Retard (jours)'],
-    d.fournisseurs.flatMap((g) => g.factures.map((f) => [g.tiers_nom, f.numero, f.reference, f.date_facture, f.date_echeance || '', +f.total_ttc, +f.paye, +f.reste, +f.autorise, f.jours_retard || ''])),
-    [`Dettes fournisseurs au ${fmtDate(d.au)}`, `Total : ${d.total}`]);
+  useEffect(() => {
+    api.get(`/finance/achats/dettes?du=${du}&au=${au}`).then((r) => (r?.error ? setErreur(r.error) : (setErreur(''), setD(r))));
+  }, [du, au]);
+  const regl = (f) => f.reglements.map((r) => `${fmtDate(r.date)} ${r.piece} ${Number(r.montant)}`).join(' ; ');
+  const exporter = () => exporterExcel(`Dettes_fournisseurs_${d.au}`,
+    ['Fournisseur', 'Situation', 'N°', 'Référence', 'Date', 'Échéance', 'TTC', 'Payé', 'Reste à payer', 'Autorisé', 'Retard (jours)', 'Règlements'],
+    d.fournisseurs.flatMap((g) => [
+      ...g.factures.map((f) => [g.tiers_nom, 'Non payée', f.numero, f.reference, f.date_facture, f.date_echeance || '', +f.total_ttc, +f.paye, +f.reste, +f.autorise, f.jours_retard || '', regl(f)]),
+      ...g.payees.map((f) => [g.tiers_nom, 'Payée', f.numero, f.reference, f.date_facture, f.date_echeance || '', +f.total_ttc, +f.paye, 0, '', '', regl(f)]),
+    ]),
+    [`Dettes fournisseurs au ${fmtDate(d.au)} — factures payées du ${fmtDate(du)} au ${fmtDate(au)}`, `Reste à payer : ${d.total} · Payé sur la période : ${d.paye_periode}`]);
   return (
     <div className="cm-page fin-page">
       <div className="cm-entete">
         <div>
           <h2>Dettes fournisseurs</h2>
-          <p>Ce qui reste à payer aux fournisseurs, facture par facture (factures du registre des achats et de NJ COMMERCIAL), net des règlements et des avoirs.
-            Cliquez sur un fournisseur pour voir ses factures non payées.</p>
+          <p>Ce qui reste à payer aux fournisseurs et ce qui est déjà payé, facture par facture, avec le détail des règlements.
+            Cliquez sur un fournisseur pour voir ses factures. Les factures non payées sont toutes reprises ; les factures payées sont celles de la période choisie.</p>
         </div>
         <div className="cm-actions">
+          <label className="cm-sous">Payées du <input type="date" value={du} onChange={(e) => setDu(e.target.value)} aria-label="Du" /></label>
+          <label className="cm-sous">au <input type="date" value={au} min={du} onChange={(e) => setAu(e.target.value)} aria-label="Au" /></label>
           {d && <button type="button" className="cm-btn cm-secondaire" disabled={!d.fournisseurs.length} onClick={exporter}>⬇ Excel</button>}
           <button type="button" className="cm-btn cm-secondaire" onClick={() => window.print()}>🖨 Imprimer</button>
         </div>
@@ -945,20 +958,23 @@ export function DettesFournisseursPage() {
       {!d && !erreur && <div className="loading-msg">Chargement…</div>}
       {d && (<>
         <div className="fin-kpis">
-          <Kpi libelle="Montant global à payer" valeur={fmtCompta(d.total, { zero: '0' })} aide={`${d.nombre_factures} facture(s) · ${d.fournisseurs.length} fournisseur(s)`} ton={Number(d.total) > 0 ? 'alerte' : 'ok'} />
+          <Kpi libelle="Montant global à payer" valeur={fmtCompta(d.total, { zero: '0' })} aide={`${d.nombre_factures} facture(s) non payée(s)`} ton={Number(d.total) > 0 ? 'alerte' : 'ok'} />
           <Kpi libelle="Dont échu" valeur={fmtCompta(d.echu, { zero: '0' })} ton={Number(d.echu) > 0 ? 'danger' : 'ok'} />
-          <Kpi libelle="Paiements autorisés, en attente de la caisse" valeur={fmtCompta(d.autorise, { zero: '0' })} />
+          <Kpi libelle="Autorisé, en attente de la caisse" valeur={fmtCompta(d.autorise, { zero: '0' })} />
+          <Kpi libelle="Déjà payé sur la période" valeur={fmtCompta(d.paye_periode, { zero: '0' })} aide={`${d.nombre_payees} facture(s) soldée(s)`} ton="ok" />
         </div>
         {d.fournisseurs.length === 0 ? (
-          <div className="fin-vide"><div className="fin-vide-icone" aria-hidden="true">✅</div><h3>Aucune dette fournisseur</h3><p>Toutes les factures enregistrées sont réglées.</p></div>
+          <div className="fin-vide"><div className="fin-vide-icone" aria-hidden="true">✅</div><h3>Aucune facture fournisseur</h3><p>Rien à payer, et aucune facture payée sur la période.</p></div>
         ) : (
           <section className="fin-carte">
             <div className="cm-table-wrap">
               <table className="cm-table fin-table fin-dettes">
-                <thead><tr><th>Fournisseur</th><th className="fin-num">Factures</th><th className="fin-num">Reste à payer</th><th className="fin-num">Dont échu</th><th className="fin-num">Autorisé</th></tr></thead>
+                <thead><tr><th>Fournisseur</th><th className="fin-num">Non payées</th><th className="fin-num">Reste à payer</th><th className="fin-num">Dont échu</th>
+                  <th className="fin-num">Autorisé</th><th className="fin-num">Payées (période)</th><th className="fin-num">Montant payé</th></tr></thead>
                 <tbody>{d.fournisseurs.map((g) => (<FragmentDettes key={g.tiers_id} g={g} ouvert={ouvert === g.tiers_id} basculer={() => setOuvert(ouvert === g.tiers_id ? null : g.tiers_id)} />))}</tbody>
                 <tfoot><tr><td><b>Total</b></td><td className="fin-num"><b>{d.nombre_factures}</b></td><td className="fin-num"><b>{fmtCompta(d.total, { zero: '0' })}</b></td>
-                  <td className="fin-num"><b>{fmtCompta(d.echu, { zero: '' })}</b></td><td className="fin-num"><b>{fmtCompta(d.autorise, { zero: '' })}</b></td></tr></tfoot>
+                  <td className="fin-num"><b>{fmtCompta(d.echu, { zero: '' })}</b></td><td className="fin-num"><b>{fmtCompta(d.autorise, { zero: '' })}</b></td>
+                  <td className="fin-num"><b>{d.nombre_payees}</b></td><td className="fin-num"><b>{fmtCompta(d.paye_periode, { zero: '' })}</b></td></tr></tfoot>
               </table>
             </div>
           </section>
@@ -967,24 +983,49 @@ export function DettesFournisseursPage() {
     </div>
   );
 }
+function Reglements({ liste }) {
+  if (!liste.length) return null;
+  return (
+    <ul className="fin-reglements">
+      {liste.map((r, i) => <li key={i}>{fmtDate(r.date)} · {r.mode} <span className="fin-mono">{r.piece}</span> · <b>{fmtCompta(r.montant)}</b>{r.libelle ? ` · ${r.libelle}` : ''}</li>)}
+    </ul>
+  );
+}
 function FragmentDettes({ g, ouvert, basculer }) {
   return (<>
     <tr className="fin-ligne-cliquable" onClick={basculer} aria-expanded={ouvert}>
-      <td><b>{ouvert ? '▾' : '▸'} {g.tiers_nom}</b></td><td className="fin-num">{g.nombre}</td><td className="fin-num"><b>{fmtCompta(g.reste)}</b></td>
+      <td><b>{ouvert ? '▾' : '▸'} {g.tiers_nom}</b></td><td className="fin-num">{g.nombre || ''}</td><td className="fin-num"><b>{fmtCompta(g.reste, { zero: '' })}</b></td>
       <td className="fin-num">{fmtCompta(g.echu, { zero: '' })}</td><td className="fin-num">{fmtCompta(g.autorise, { zero: '' })}</td>
+      <td className="fin-num">{g.nombre_payees || ''}</td><td className="fin-num">{fmtCompta(g.paye_periode, { zero: '' })}</td>
     </tr>
     {ouvert && (
-      <tr className="fin-sous-ligne"><td colSpan={5}>
+      <tr className="fin-sous-ligne"><td colSpan={7}>
+        <h4 className="fin-sous-titre">Factures non payées ({g.factures.length})</h4>
+        {g.factures.length === 0 ? <p className="cm-sous">Aucune : tout est réglé.</p> : (
         <table className="cm-table fin-table">
           <thead><tr><th>N°</th><th>Référence</th><th>Date</th><th>Échéance</th><th className="fin-num">TTC</th><th className="fin-num">Payé</th><th className="fin-num">Reste</th><th className="fin-num">Autorisé</th></tr></thead>
           <tbody>{g.factures.map((f) => (
             <tr key={`${f.origine}-${f.id}`}>
-              <td><Link className="fin-mono" to={`/finance/achats/${f.origine}/${f.id}`}>{f.numero}</Link></td><td>{f.reference}{f.objet && <div className="cm-sous">{f.objet}</div>}</td>
+              <td><Link className="fin-mono" to={`/finance/achats/${f.origine}/${f.id}`}>{f.numero}</Link></td>
+              <td>{f.reference}{f.objet && <div className="cm-sous">{f.objet}</div>}<Reglements liste={f.reglements} /></td>
               <td>{fmtDate(f.date_facture)}</td><td>{fmtDate(f.date_echeance)}{f.echue && <div className="cm-sous fin-rouge">échue depuis {f.jours_retard} j</div>}</td>
               <td className="fin-num">{fmtCompta(f.total_ttc)}</td><td className="fin-num">{fmtCompta(f.paye, { zero: '' })}</td>
               <td className="fin-num"><b>{fmtCompta(f.reste)}</b></td><td className="fin-num">{fmtCompta(f.autorise, { zero: '' })}</td>
             </tr>))}</tbody>
-        </table>
+        </table>)}
+        <h4 className="fin-sous-titre">Factures déjà payées sur la période ({g.payees.length})</h4>
+        {g.payees.length === 0 ? <p className="cm-sous">Aucune facture soldée sur la période.</p> : (
+        <table className="cm-table fin-table">
+          <thead><tr><th>N°</th><th>Référence</th><th>Date</th><th>Payée le</th><th className="fin-num">TTC</th><th className="fin-num">Payé</th><th>Règlements</th></tr></thead>
+          <tbody>{g.payees.map((f) => (
+            <tr key={`${f.origine}-${f.id}`}>
+              <td><Link className="fin-mono" to={`/finance/achats/${f.origine}/${f.id}`}>{f.numero}</Link></td>
+              <td>{f.reference}{f.objet && <div className="cm-sous">{f.objet}</div>}</td>
+              <td>{fmtDate(f.date_facture)}</td><td>{fmtDate(f.paye_le)}</td>
+              <td className="fin-num">{fmtCompta(f.total_ttc)}</td><td className="fin-num"><b>{fmtCompta(f.paye)}</b></td>
+              <td><Reglements liste={f.reglements} />{!f.reglements.length && <span className="cm-sous">Soldée par avoir</span>}</td>
+            </tr>))}</tbody>
+        </table>)}
       </td></tr>
     )}
   </>);

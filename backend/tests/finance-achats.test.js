@@ -460,5 +460,14 @@ test('Dettes fournisseurs (090) : total, par fournisseur, factures non payées',
   assert.deepEqual([Number(g.total_ttc), Number(g.paye), Number(g.reste), Number(g.autorise)], [298125, 200000, 98125, 40000]);
   assert.equal(Number(garage.reste), garage.factures.reduce((t, f) => t + Number(f.reste), 0));
   assert.equal(Number(d.data.total), d.data.fournisseurs.reduce((t, x) => t + Number(x.reste), 0));
+  assert.deepEqual(g.reglements.map((r) => Number(r.montant)), [200000], 'détail du règlement de la facture en partie payée');
+  // Factures déjà payées (période) : la facture réglée par le tiers payeur, avec son règlement.
+  const papeterie = d.data.fournisseurs.find((x) => x.tiers_id === F.fourn);
+  const tp = papeterie.payees.find((f) => f.reference === 'FA-TP1');
+  assert.ok(tp, 'facture soldée listée');
+  assert.deepEqual([Number(tp.paye), tp.reglements[0].mode, tp.paye_le], [119250, 'Tiers payeur', `${AN}-03-20`]);
+  assert.equal(Number(d.data.paye_periode), d.data.fournisseurs.reduce((t, x) => t + Number(x.paye_periode), 0));
+  const avant = (await appel('GET', `/finance/achats/dettes?du=${AN - 1}-01-01&au=${AN - 1}-12-31`, 'a', 'cpt')).data;
+  assert.equal(avant.nombre_payees, 0, 'hors période');
   assert.equal((await appel('GET', '/finance/achats/dettes', 'b', 'dir')).data.fournisseurs.length, 0);
 });

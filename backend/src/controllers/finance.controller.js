@@ -106,7 +106,7 @@ module.exports = {
   },
   // Registre des achats (090) : autorisation de paiement par le directeur, paiement par la caisse.
   getAAutoriser:    action('factures à autoriser', (req) => ordres.aAutoriser(ctx(req))),
-  getDettesFourn:   action('dettes fournisseurs', (req) => ordres.dettes(ctx(req))),
+  getDettesFourn:   action('dettes fournisseurs', (req) => ordres.dettes({ ...ctx(req), query: req.query })),
   getOrdres:        action('paiements autorisés', (req) => ordres.lister({ ...ctx(req), query: req.query })),
   getOrdresCount:   action('paiements autorisés', (req) => ordres.compter(req.tenantId)),
   postOrdre:        action('autorisation de paiement', (req) => ordres.autoriser(ctx(req)), 201),
