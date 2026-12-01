@@ -14,7 +14,7 @@ const GRIS = '#64748b'; const BLEU = '#1e3a8a';
 
 class ErreurPdf extends Error { constructor(status, message) { super(message); this.status = status; } }
 
-const TITRES = { facture: 'FACTURE', avoir: 'AVOIR', proforma: 'FACTURE PROFORMA' };
+const TITRES = { facture: 'FACTURE', avoir: 'FACTURE D\'AVOIR', proforma: 'FACTURE PROFORMA' };
 
 const generer = async (tenantId, idBrut) => {
   const fid = Number(idBrut);
@@ -53,7 +53,11 @@ const generer = async (tenantId, idBrut) => {
   if (d.reference) meta.push(`Votre référence : ${d.reference}`);
   meta.push(`Devise : ${devise}`);
   let y = mp.entete(doc, s, titre, numero, meta);
-  y = mp.boites(doc, y, ['Client', mp.lignesClient(client)], ['Objet', [
+  // Facture d'avoir sur réclamation (091) : motif et commentaire de la réclamation.
+  const motif = d.type === 'avoir' && d.reclamation_motif ? require('./achats.service').MOTIFS_RECLAMATION[d.reclamation_motif] : '';
+  y = mp.boites(doc, y, ['Client', mp.lignesClient(client)], [motif ? 'Réclamation' : 'Objet', motif ? [
+    `Motif : ${motif}`, d.reclamation_detail || '', d.objet || '',
+  ] : [
     d.objet || (d.type === 'avoir' ? 'Avoir' : 'Prestations'),
     d.conditions_paiement ? `Paiement : ${d.conditions_paiement}` : '',
   ]]);

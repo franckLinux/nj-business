@@ -78,6 +78,7 @@ export function AchatsListePage({ sens = 'fournisseur' }) {
     api.get('/finance/achats/referentiels').then((r) => { if (!r?.error) setOnglets((r.categories || []).filter((c) => c.onglet)); });
   }, [sens]);
   const [origine, setOrigine] = useState('');
+  const [choixAvoir, setChoixAvoir] = useState(false);   // 091 : facture d'avoir sur réclamation
   const [recherche, setRecherche] = useState('');
   const [d, setD] = useState(null);
   const [erreur, setErreur] = useState('');
@@ -110,6 +111,7 @@ export function AchatsListePage({ sens = 'fournisseur' }) {
         <div className="cm-actions">
           <button type="button" className="cm-btn cm-secondaire" disabled={!d?.factures?.length} onClick={exporter}>Exporter</button>
           {can(C.perms.saisir) && sens === 'client' && <Link className="cm-btn cm-secondaire" to="/finance/ventes/nouvelle?type=proforma">+ Proforma</Link>}
+          {can(C.perms.saisir) && sens === 'client' && <button type="button" className="cm-btn cm-secondaire" onClick={() => setChoixAvoir(true)}>+ Facture d'avoir</button>}
           {sens === 'fournisseur' && can('finance.achats.importer') && <Link className="cm-btn cm-secondaire" to="/finance/achats/lecture">📄 Importer une facture</Link>}
           {can(C.perms.saisir) && <Link className="cm-btn cm-primaire" to={`${C.base}/nouvelle`}>+ Nouvelle facture</Link>}
         </div>
@@ -190,6 +192,7 @@ export function AchatsListePage({ sens = 'fournisseur' }) {
           {d.total > d.factures.length && <p className="cm-sous">{d.factures.length} premières factures sur {d.total} : affinez la recherche.</p>}
         </div>
       ))}
+      {choixAvoir && <ChoixFactureAvoir onFermer={() => setChoixAvoir(false)} onChoisir={(fid) => navigate(`/finance/ventes/nouvelle?avoir=${fid}`)} />}
     </div>
   );
 }
@@ -217,10 +220,12 @@ export function AchatSaisiePage({ sens = 'fournisseur' }) {
   const [doublon, setDoublon] = useState(null);
   const [enCours, setEnCours] = useState(false);
   const [lecture, setLecture] = useState(null);     // lot F7 : pièce lue automatiquement
+  const [lignesOrigine, setLignesOrigine] = useState(null);   // 091 : produits de la facture réclamée (avoir client)
   const [apercu, setApercu] = useState(null);       // { url, mime } de la pièce, lue avec le jeton
 
   useEffect(() => {
     (async () => {
+      setLignesOrigine(null);
       const r = await api.get(`${C.api}/referentiels`);
       if (r?.error) { setErreur(r.error); return; }
       setRef(r);
@@ -230,6 +235,22 @@ export function AchatSaisiePage({ sens = 'fournisseur' }) {
         if (x?.error) { setErreur(x.error); return; }
         const fa = x.facture;
         if (fa.facture_origine_id) setOrigineFacture({ numero: fa.origine_numero, reference: fa.origine_reference });
+        // 091 : facture d'avoir client — produits de la facture réclamée, cochés s'ils sont crédités.
+        if (sens === 'client' && fa.type === 'avoir' && fa.facture_origine_id) {
+          const o = await api.get(C.action(fa.facture_origine_id));
+          if (o?.error) { setErreur(o.error); return; }
+          setLignesOrigine(o.lignes);
+          setF({ type: 'avoir', tiers_id: fa.tiers_id, reference: fa.reference, date_facture: fa.date_facture, date_echeance: '', categorie_id: fa.categorie_id,
+            objet: fa.objet, observations: fa.observations, conditions_paiement: '', activite_id: fa.activite_id ? String(fa.activite_id) : '',
+            facture_origine_id: fa.facture_origine_id, motif_renvoi: fa.motif_renvoi, reclamation_motif: fa.reclamation_motif || '', reclamation_detail: fa.reclamation_detail || '',
+            lignes: o.lignes.map((l) => {
+              const a = x.lignes.find((y) => y.ligne_origine_id === l.id);
+              return { ligne_origine_id: l.id, coche: Boolean(a), quantite: a ? String(Number(a.quantite)) : '', prix_unitaire: String(Number(a ? a.prix_unitaire : l.prix_unitaire)),
+                designation: l.designation, taxe_id: l.taxe_id || '', remise_pct: l.remise_pct, prestation_id: '', compte: l.compte,
+                reste_qte: Number(l.quantite) - Number(l.credite_qte) + (a ? Number(a.quantite) : 0) };
+            }) });
+          return;
+        }
         setF({ type: fa.type, tiers_id: fa.tiers_id, reference: fa.reference, date_facture: fa.date_facture, date_echeance: fa.date_echeance || '',
           categorie_id: fa.categorie_id, objet: fa.objet, observations: fa.observations, activite_id: fa.activite_id ? String(fa.activite_id) : '',
           facture_origine_id: fa.facture_origine_id, motif_renvoi: fa.motif_renvoi, conditions_paiement: fa.conditions_paiement || '',
@@ -244,6 +265,19 @@ export function AchatSaisiePage({ sens = 'fournisseur' }) {
         const o = await api.get(C.action(origine));
         if (o?.error) { setErreur(o.error); return; }
         setOrigineFacture({ numero: o.facture.numero, reference: o.facture.reference });
+        if (sens === 'client') {
+          // 091 : facture d'avoir sur réclamation — produits de la facture réclamée, à cocher.
+          setLignesOrigine(o.lignes);
+          setF({ type: 'avoir', tiers_id: o.facture.tiers_id, reference: o.facture.reference || '', date_facture: aujourdhui(), date_echeance: '',
+            categorie_id: o.facture.categorie_id, objet: `Avoir sur la facture ${o.facture.numero}`, observations: '', conditions_paiement: '',
+            activite_id: o.facture.activite_id ? String(o.facture.activite_id) : '', facture_origine_id: origine, reclamation_motif: '', reclamation_detail: '',
+            lignes: o.lignes.map((l) => {
+              const reste = Number(l.quantite) - Number(l.credite_qte);
+              return { ligne_origine_id: l.id, coche: false, quantite: reste > 0 ? String(reste) : '', prix_unitaire: String(Number(l.prix_unitaire)),
+                designation: l.designation, taxe_id: l.taxe_id || '', remise_pct: l.remise_pct, prestation_id: '', compte: l.compte, reste_qte: reste };
+            }) });
+          return;
+        }
         setF({ type: 'avoir', tiers_id: o.facture.tiers_id, reference: '', date_facture: aujourdhui(), date_echeance: '', categorie_id: o.facture.categorie_id,
           objet: `Avoir sur ${o.facture.numero}`, observations: '', conditions_paiement: '', activite_id: o.facture.activite_id ? String(o.facture.activite_id) : '', facture_origine_id: origine,
           montant_ht: '', montant_tva: '', taxe_id: Number(o.facture.total_taxes) ? tva : '', compte: o.lignes[0]?.compte || '',
@@ -299,8 +333,8 @@ export function AchatSaisiePage({ sens = 'fournisseur' }) {
   const totaux = useMemo(() => {
     if (!f || !ref) return { ht: 0, taxe: 0 };
     if (sens === 'fournisseur') return { ht: Math.round(nombre(f.montant_ht) * 100), taxe: Math.round(nombre(f.montant_tva) * 100) };
-    return f.lignes.reduce((t, l) => { const m = calcul(l, ref.taxes); return { ht: t.ht + m.ht, taxe: t.taxe + m.taxe }; }, { ht: 0, taxe: 0 });
-  }, [f, ref, sens]);
+    return f.lignes.filter((l) => !lignesOrigine || l.coche).reduce((t, l) => { const m = calcul(l, ref.taxes); return { ht: t.ht + m.ht, taxe: t.taxe + m.taxe }; }, { ht: 0, taxe: 0 });
+  }, [f, ref, sens, lignesOrigine]);
   const [piece, setPiece] = useState(null);      // 090 : pièce jointe (PDF ou photo), hors lecture automatique
 
   if (erreur && !f) return <div className="cm-page"><Link to={C.base} className="fin-lien">‹ {C.titreListe}</Link><Erreur message={erreur} /></div>;
@@ -349,6 +383,8 @@ export function AchatSaisiePage({ sens = 'fournisseur' }) {
       }
       const { lignes, tva_manuelle, motif_renvoi, ...reste } = f;
       corps = { ...reste, ...fichier };
+    } else if (lignesOrigine) {
+      corps = { ...f, soumettre, lignes: f.lignes.filter((l) => l.coche).map((l) => ({ ligne_origine_id: l.ligne_origine_id, quantite: l.quantite, prix_unitaire: l.prix_unitaire })) };
     } else {
       corps = { ...f, soumettre, lignes: f.lignes.filter((l) => l.designation.trim() || nombre(l.prix_unitaire)) };
     }
@@ -369,10 +405,11 @@ export function AchatSaisiePage({ sens = 'fournisseur' }) {
   const nature = proforma ? 'proforma' : avoir ? 'avoir' : 'facture';
   const titres = {
     proforma: id ? 'Modifier la proforma' : 'Nouvelle proforma',
-    avoir: id ? "Modifier l'avoir" : `Nouvel avoir ${sens === 'client' ? 'client' : 'fournisseur'}`,
+    avoir: id ? (sens === 'client' ? "Modifier la facture d'avoir" : "Modifier l'avoir") : (sens === 'client' ? "Nouvelle facture d'avoir" : 'Nouvel avoir fournisseur'),
     facture: id ? 'Modifier la facture' : `Nouvelle facture ${sens === 'client' ? 'client' : 'fournisseur'}`,
   };
-  const intro = avoir ? `Avoir sur la facture ${origineFacture?.numero || ''}${origineFacture?.reference ? ` (réf. ${origineFacture.reference})` : ''} : il réduit ce qui reste à ${sens === 'client' ? 'encaisser' : 'payer'}.`
+  const intro = avoir && lignesOrigine ? `Facture d'avoir sur réclamation, établie à partir de la facture ${origineFacture?.numero || ''} : indiquez le motif, cochez les produits concernés et la quantité ou le prix à créditer. Le directeur la valide.`
+    : avoir ? `Avoir sur la facture ${origineFacture?.numero || ''}${origineFacture?.reference ? ` (réf. ${origineFacture.reference})` : ''} : il réduit ce qui reste à ${sens === 'client' ? 'encaisser' : 'payer'}.`
     : proforma ? 'La proforma reçoit son numéro (PRO-…) à l\'émission et se transforme ensuite en facture en un clic. Elle ne passe aucune écriture.'
       : sens === 'client' ? 'Le numéro (FAC-…) est attribué à la validation, qui passe aussi l\'écriture de vente. Une autre personne que vous doit valider.'
         : 'Registre des achats : saisissez le montant global de la facture (HT, TVA). Elle reçoit son numéro et son écriture d\'achat dès l\'enregistrement, et ne se supprime plus : une erreur s\'annule avec un motif.';
@@ -424,6 +461,17 @@ export function AchatSaisiePage({ sens = 'fournisseur' }) {
               </select>
             </Champ>
           )}
+          {lignesOrigine && (<>
+            <Champ label="Motif de la réclamation" requis id="a-motif">
+              <select id="a-motif" value={f.reclamation_motif} onChange={set('reclamation_motif')}>
+                <option value="">— choisir —</option>
+                {Object.entries(ref.motifs_reclamation || {}).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+              </select>
+            </Champ>
+            <Champ label="Commentaire de la réclamation" requis={f.reclamation_motif === 'autre'} id="a-rec">
+              <input id="a-rec" value={f.reclamation_detail} maxLength={500} onChange={set('reclamation_detail')} placeholder="Ce que le client réclame" />
+            </Champ>
+          </>)}
           <Champ label="Objet" pleine id="a-objet"><input id="a-objet" value={f.objet} maxLength={300} onChange={set('objet')}
             placeholder={sens === 'client' ? 'Ex. Mission d\'assistance comptable — mars' : 'Ex. Fournitures de bureau du mois de mars'} /></Champ>
           {sens === 'client' && !avoir && (
@@ -463,6 +511,40 @@ export function AchatSaisiePage({ sens = 'fournisseur' }) {
           <div><span>Total HT</span><b>{fmtCompta(totaux.ht / 100, { zero: '0' })}</b></div>
           <div><span>TVA</span><b>{fmtCompta(totaux.taxe / 100, { zero: '0' })}</b></div>
           <div className="fin-totaux-ttc"><span>Total TTC</span><b>{fmtCompta((totaux.ht + totaux.taxe) / 100, { zero: '0' })}</b></div>
+        </div>
+      </section>
+      ) : lignesOrigine ? (
+      <section className="fin-carte">
+        <h3 className="fin-titre-section">Produits de la facture réclamée</h3>
+        <p className="cm-sous">Cochez les produits concernés par la réclamation. Quantité : ce qui est repris ou annulé ; prix unitaire : modifiez-le pour une erreur de prix ou une remise.
+          On ne crédite jamais plus que ce qui a été facturé, avoirs déjà passés compris.</p>
+        <div className="cm-table-wrap">
+          <table className="cm-table fin-table fin-saisie-lignes">
+            <thead><tr><th aria-label="Crédité" style={{ width: 36 }} /><th>Produit ou prestation</th><th className="fin-num">Reste créditable</th>
+              <th className="fin-num" style={{ width: 110 }}>Qté créditée</th><th className="fin-num" style={{ width: 140 }}>Prix unit. HT</th><th>Taxe</th><th className="fin-num">Montant HT</th></tr></thead>
+            <tbody>
+              {f.lignes.map((l, i) => {
+                const m = calcul(l, ref.taxes);
+                const t = ref.taxes.find((x) => x.id === String(l.taxe_id));
+                return (
+                  <tr key={l.ligne_origine_id} className={l.coche ? '' : 'fin-ligne-annulee'}>
+                    <td><input type="checkbox" aria-label={`Créditer ${l.designation}`} checked={l.coche} disabled={!(l.reste_qte > 0)} onChange={(e) => setLigne(i, 'coche', e.target.checked)} /></td>
+                    <td>{l.designation}{Number(l.remise_pct) ? <div className="cm-sous">remise {Number(l.remise_pct)} %</div> : null}</td>
+                    <td className="fin-num">{l.reste_qte > 0 ? l.reste_qte.toLocaleString('fr-FR') : 'déjà tout crédité'}</td>
+                    <td><input aria-label={`Quantité créditée ${l.designation}`} className="fin-num" inputMode="decimal" value={l.quantite} disabled={!l.coche} onChange={(e) => setLigne(i, 'quantite', e.target.value)} /></td>
+                    <td><input aria-label={`Prix crédité ${l.designation}`} className="fin-num" inputMode="decimal" value={l.prix_unitaire} disabled={!l.coche} onChange={(e) => setLigne(i, 'prix_unitaire', e.target.value)} /></td>
+                    <td>{t ? `${t.code} ${Number(t.taux)} %` : '—'}</td>
+                    <td className="fin-num">{l.coche ? fmtCompta(m.ht / 100, { zero: '0' }) : '—'}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <div className="fin-totaux">
+          <div><span>Total HT crédité</span><b>{fmtCompta(totaux.ht / 100, { zero: '0' })}</b></div>
+          <div><span>Taxes</span><b>{fmtCompta(totaux.taxe / 100, { zero: '0' })}</b></div>
+          <div className="fin-totaux-ttc"><span>Total TTC de l'avoir</span><b>{fmtCompta((totaux.ht + totaux.taxe) / 100, { zero: '0' })}</b></div>
         </div>
       </section>
       ) : (
@@ -515,7 +597,8 @@ export function AchatSaisiePage({ sens = 'fournisseur' }) {
             onClick={() => enregistrer(false)}>{avoir ? 'Enregistrer l\'avoir' : 'Enregistrer la facture'}</button>
         ) : <>
         <button type="button" className={`cm-btn ${proforma ? 'cm-primaire' : 'cm-secondaire'}`} disabled={enCours} onClick={() => enregistrer(false)}>Enregistrer{proforma ? '' : ' le brouillon'}</button>
-        {!proforma && <button type="button" className="cm-btn cm-primaire" disabled={enCours} onClick={() => enregistrer(true)}>Enregistrer et soumettre à validation</button>}
+        {!proforma && <button type="button" className="cm-btn cm-primaire" disabled={enCours || (lignesOrigine && !f.lignes.some((l) => l.coche))}
+          onClick={() => enregistrer(true)}>{lignesOrigine ? 'Enregistrer et soumettre au directeur' : 'Enregistrer et soumettre à validation'}</button>}
         </>}
       </div>
       </div>
@@ -804,6 +887,39 @@ function ImputationCarte({ d, onFait }) {
         </>
       ) : <p className="cm-sous">L'imputation est faite par une personne habilitée à valider les achats.</p>)}
     </section>
+  );
+}
+
+// Facture d'avoir sur réclamation (091) : choisir le client, puis la facture réclamée.
+function ChoixFactureAvoir({ onFermer, onChoisir }) {
+  const [clients, setClients] = useState([]);
+  const [client, setClient] = useState('');
+  const [factures, setFactures] = useState(null);
+  const [erreur, setErreur] = useState('');
+  useEffect(() => { api.get('/finance/ventes/referentiels').then((r) => (r?.error ? setErreur(r.error) : setClients(r.tiers))); }, []);
+  useEffect(() => {
+    if (!client) { setFactures(null); return; }
+    api.get(`/finance/ventes?tiers_id=${client}&doc=facture`).then((r) => {
+      if (r?.error) { setErreur(r.error); return; }
+      setFactures(r.factures.filter((f) => f.statut === 'validee'));
+    });
+  }, [client]);
+  return (
+    <Tiroir titre="Facture d'avoir" sousTitre="Sur réclamation du client : choisissez la facture réclamée" onFermer={onFermer}
+      pied={<button type="button" className="cm-btn cm-secondaire" onClick={onFermer}>Fermer</button>}>
+      <Erreur message={erreur} />
+      <Champ label="Client" requis id="av-c"><select id="av-c" value={client} onChange={(e) => setClient(e.target.value)}>
+        <option value="">— choisir —</option>{clients.map((t) => <option key={t.id} value={t.id}>{t.nom}</option>)}</select></Champ>
+      {factures && (factures.length === 0 ? <p className="cm-sous">Aucune facture validée pour ce client.</p> : (
+        <table className="cm-table fin-table">
+          <thead><tr><th>Facture</th><th>Date</th><th className="fin-num">TTC</th><th className="fin-num">Reste</th><th aria-label="Choisir" /></tr></thead>
+          <tbody>{factures.map((f) => (
+            <tr key={f.id}><td className="fin-mono">{f.numero}{f.objet && <div className="cm-sous">{f.objet}</div>}</td><td>{fmtDate(f.date_facture)}</td>
+              <td className="fin-num">{fmtCompta(f.total_ttc)}</td><td className="fin-num">{fmtCompta(f.reste, { zero: '0' })}</td>
+              <td><button type="button" className="cm-btn cm-primaire cm-petit" onClick={() => onChoisir(f.id)}>Choisir</button></td></tr>))}</tbody>
+        </table>
+      ))}
+    </Tiroir>
   );
 }
 
@@ -1101,7 +1217,9 @@ export function AchatFichePage({ sens = 'fournisseur' }) {
   const etat = !fin && f.statut === 'validee' && !f.imputation_id ? 'À imputer'
     : f.statut === 'validee' && estFacture ? (Number(d.reste) <= 0 ? 'Réglée' : Number(d.reste) < Number(f.total_ttc) ? 'Réglée en partie' : C.aPayer)
       : f.statut_libelle;
-  const nature = proforma ? 'Proforma' : estFacture ? 'Facture' : 'Avoir';
+  const avoirClient = sens === 'client' && f.type === 'avoir';
+  const credits = sens === 'client' && f.type === 'facture' && d.lignes.some((l) => Number(l.credite_ht) > 0);
+  const nature = proforma ? 'Proforma' : estFacture ? 'Facture' : avoirClient ? 'Facture d\'avoir' : 'Avoir';
   const peutSaisir = can(C.perms.saisir);
   const peutValider = can(C.perms.valider);
   // Registre des achats (090) : le directeur autorise le paiement, la caisse paie.
@@ -1150,11 +1268,12 @@ export function AchatFichePage({ sens = 'fournisseur' }) {
           </>}
           {fin && !registre && !proforma && ['brouillon', 'a_valider'].includes(f.statut) && peutValider && <>
             {f.statut === 'a_valider' && <button type="button" className="cm-btn cm-secondaire" onClick={() => setTiroir('renvoi')}>Renvoyer</button>}
-            <button type="button" className="cm-btn cm-primaire" disabled={auteur} title={auteur ? 'Vous avez établi cette facture : une autre personne doit la valider' : undefined}
+            <button type="button" className="cm-btn cm-primaire" disabled={avoirClient ? !directeur : auteur}
+              title={avoirClient && !directeur ? 'Seul le directeur valide une facture d\'avoir' : auteur && !avoirClient ? 'Vous avez établi cette facture : une autre personne doit la valider' : undefined}
               onClick={() => action('valider', {}, `Validée : écriture ${sens === 'client' ? 'de vente' : 'd\'achat'} passée.`)}>Valider</button>
           </>}
           {proforma && f.statut === 'validee' && peutSaisir && <button type="button" className="cm-btn cm-primaire" onClick={transformer}>Transformer en facture</button>}
-          {fin && f.statut === 'validee' && estFacture && peutSaisir && <Link className="cm-btn cm-secondaire" to={`${C.base}/nouvelle?avoir=${id}`}>Passer un avoir</Link>}
+          {fin && f.statut === 'validee' && estFacture && peutSaisir && <Link className="cm-btn cm-secondaire" to={`${C.base}/nouvelle?avoir=${id}`}>{sens === 'client' ? 'Facture d\'avoir (réclamation)' : 'Passer un avoir'}</Link>}
           {fin && (f.statut === 'validee' || (registre && ['brouillon', 'a_valider'].includes(f.statut))) && peutValider
             && <button type="button" className="cm-btn cm-danger" onClick={() => setTiroir('annulation')}>Annuler</button>}
         </div>
@@ -1162,7 +1281,9 @@ export function AchatFichePage({ sens = 'fournisseur' }) {
       {f.motif_renvoi && f.statut === 'brouillon' && <div className="fin-bandeau">Renvoyée au brouillon : {f.motif_renvoi}</div>}
       {f.statut === 'annulee' && <div className="fin-bandeau fin-bandeau-gris">Annulée{f.annule_par_nom ? ` par ${f.annule_par_nom}` : ''}{f.motif_annulation ? ` : ${f.motif_annulation}` : ''}</div>}
       {registre && fin && ['brouillon', 'a_valider'].includes(f.statut) && <div className="fin-bandeau">Facture saisie avant le registre des achats : complétez-la pour l'enregistrer (numéro et écriture), ou annulez-la avec un motif.</div>}
-      {auteur && !registre && !proforma && ['brouillon', 'a_valider'].includes(f.statut) && <div className="fin-bandeau fin-bandeau-gris">Vous avez établi ce document : une autre personne habilitée le validera.</div>}
+      {f.reclamation_libelle && <div className="fin-bandeau">Réclamation : <b>{f.reclamation_libelle}</b>{f.reclamation_detail ? ` — ${f.reclamation_detail}` : ''}</div>}
+      {avoirClient && ['brouillon', 'a_valider'].includes(f.statut) && <div className="fin-bandeau fin-bandeau-gris">Une facture d'avoir est validée par le directeur seul.</div>}
+      {auteur && !registre && !avoirClient && !proforma && ['brouillon', 'a_valider'].includes(f.statut) && <div className="fin-bandeau fin-bandeau-gris">Vous avez établi ce document : une autre personne habilitée le validera.</div>}
       {payable && (
         <div className="fin-paiement">
           <span>{C.reste} : <b>{fmtCompta(d.reste)}</b>{f.date_echeance && ` · échéance ${fmtDate(f.date_echeance)}`}</span>
@@ -1203,13 +1324,14 @@ export function AchatFichePage({ sens = 'fournisseur' }) {
             </tbody>
             </>) : (<>
             <thead><tr><th>Désignation</th><th className="fin-num">Qté</th><th className="fin-num">Prix unit. HT</th><th className="fin-num">Remise</th>
-              <th>Taxe</th>{fin && <th>Compte</th>}<th className="fin-num">Montant HT</th></tr></thead>
+              <th>Taxe</th>{fin && <th>Compte</th>}<th className="fin-num">Montant HT</th>{credits && <th className="fin-num">Crédité (avoirs)</th>}</tr></thead>
             <tbody>
               {d.lignes.map((l) => (
                 <tr key={l.id}><td>{l.designation}</td><td className="fin-num">{Number(l.quantite).toLocaleString('fr-FR')}{l.unite ? ` ${l.unite}` : ''}</td>
                   <td className="fin-num">{fmtCompta(l.prix_unitaire)}</td><td className="fin-num">{Number(l.remise_pct) ? `${Number(l.remise_pct)} %` : '—'}</td>
                   <td>{l.taxe_code ? `${l.taxe_code} ${Number(l.taxe_taux)} %` : '—'}</td>{fin && <td className="fin-mono">{l.compte}</td>}
-                  <td className="fin-num">{fmtCompta(l.montant_ht)}</td></tr>
+                  <td className="fin-num">{fmtCompta(l.montant_ht)}</td>
+                  {credits && <td className="fin-num">{Number(l.credite_ht) ? `${Number(l.credite_qte).toLocaleString('fr-FR')} · ${fmtCompta(l.credite_ht)}` : ''}</td>}</tr>
               ))}
             </tbody>
             </>)}

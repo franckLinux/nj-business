@@ -248,21 +248,43 @@ test('Règlement hors caisse : jamais un compte de trésorerie, décidé par le 
   assert.equal((await appel('POST', `/finance/ventes/${F.fac}/annuler`, 'a', 'cpt', { motif: 'Erreur' })).status, 409);
 });
 
-test('Avoir client : limité à la facture, écriture inverse (D 706 / D 4431 / C 411)', async () => {
-  const trop = await appel('POST', '/finance/ventes', 'a', 'cai', document({ type: 'avoir', facture_origine_id: F.fac,
-    lignes: [{ designation: 'Remise', quantite: 1, prix_unitaire: 400000, taxe_id: F.tva }] }));
-  assert.equal(trop.status, 201);
-  assert.equal((await appel('POST', `/finance/ventes/${trop.data.id}/valider`, 'a', 'cpt')).status, 400);
-  await appel('DELETE', `/finance/ventes/${trop.data.id}`, 'a', 'cai');
-  const av = await appel('POST', '/finance/ventes', 'a', 'cai', document({ type: 'avoir', facture_origine_id: F.fac,
-    lignes: [{ designation: 'Remise commerciale', quantite: 1, prix_unitaire: 20000, taxe_id: F.tva }] }));
-  const v = await appel('POST', `/finance/ventes/${av.data.id}/valider`, 'a', 'cpt');
+test('Facture d\'avoir sur réclamation (091) : motif obligatoire, produit par produit, plafonds, directeur seul', async () => {
+  const ligne = (await appel('GET', `/finance/ventes/${F.fac}`, 'a', 'cpt')).data.lignes[0];
+  const avoir = (extra) => appel('POST', '/finance/ventes', 'a', 'cai', document({ type: 'avoir', facture_origine_id: F.fac,
+    reclamation_motif: 'remise', reclamation_detail: 'Geste commercial après réclamation du client',
+    lignes: [{ ligne_origine_id: ligne.id, quantite: 1, prix_unitaire: 20000 }], ...extra }));
+  assert.equal((await avoir({ reclamation_motif: '' })).status, 400, 'motif obligatoire');
+  assert.equal((await avoir({ reclamation_motif: 'autre', reclamation_detail: '' })).status, 400, '« autre » : commentaire obligatoire');
+  assert.equal((await avoir({ lignes: [{ designation: 'Remise libre', quantite: 1, prix_unitaire: 1000 }] })).status, 400, 'produit de la facture réclamée');
+  const qte = await avoir({ lignes: [{ ligne_origine_id: ligne.id, quantite: 4, prix_unitaire: 100000 }] });
+  assert.equal(qte.status, 409, 'plus que la quantité facturée');
+  assert.match(qte.message, /quantité/);
+  assert.equal((await avoir({ lignes: [{ ligne_origine_id: ligne.id, quantite: 1, prix_unitaire: 400000 }] })).status, 409, 'plus que le montant facturé');
+  const av = await avoir();
+  assert.equal(av.status, 201, av.message);
+  const fiche = (await appel('GET', `/finance/ventes/${av.data.id}`, 'a', 'cpt')).data;
+  assert.equal(fiche.facture.reclamation_libelle, 'Remise accordée après facturation');
+  assert.equal(fiche.lignes[0].designation, ligne.designation, 'produit repris de la facture');
+  assert.equal(fiche.lignes[0].taxe_id, ligne.taxe_id);
+  assert.equal((await appel('POST', `/finance/ventes/${av.data.id}/valider`, 'a', 'cpt')).status, 403, 'le directeur seul valide');
+  const v = await appel('POST', `/finance/ventes/${av.data.id}/valider`, 'a', 'dir');
   assert.equal(v.status, 200, v.message);
   assert.equal(v.data.numero, `AVC-${AN}-00001`);
   assert.deepEqual(await lignesEcriture('fin_facture', av.data.id), ['411 C23850 T', '706 D20000', '4431 D3850']);
   assert.equal(Number((await appel('GET', `/finance/ventes/${F.fac}`, 'a', 'cpt')).data.reste), 83900);
+  const apres = (await appel('GET', `/finance/ventes/${F.fac}`, 'a', 'cpt')).data.lignes[0];
+  assert.deepEqual([Number(apres.credite_qte), Number(apres.credite_ht)], [1, 20000]);
+  assert.equal((await avoir({ lignes: [{ ligne_origine_id: ligne.id, quantite: 3, prix_unitaire: 1000 }] })).status, 409, 'quantité restante : 2');
+  // Le directeur valide aussi l'avoir qu'il a lui-même établi.
+  const sien = await appel('POST', '/finance/ventes', 'a', 'dir', document({ type: 'avoir', facture_origine_id: F.fac, reference: '',
+    reclamation_motif: 'erreur_prix', lignes: [{ ligne_origine_id: ligne.id, quantite: 1, prix_unitaire: 5000 }] }));
+  assert.equal(sien.status, 201, sien.message);
+  assert.equal((await appel('POST', `/finance/ventes/${sien.data.id}/valider`, 'a', 'dir')).status, 200);
+  assert.equal(Number((await appel('GET', `/finance/ventes/${F.fac}`, 'a', 'cpt')).data.reste), 77937.5);
+  const pdf = await fetch(`${BASE}/finance/ventes/${av.data.id}/pdf`, { headers: { Authorization: `Bearer ${C.a.u.cpt.token}` } });
+  assert.equal(pdf.status, 200);
   const e = await appel('GET', '/finance/ventes/echeancier', 'a', 'cpt');
-  assert.equal(Number(e.data.total), 83900);
+  assert.equal(Number(e.data.total), 77937.5);
 });
 
 test('Isolement : un autre client ne voit ni ne règle ces documents', async () => {

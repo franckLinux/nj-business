@@ -41,7 +41,7 @@ const X = (sql, replacements, opts = {}) => sequelize.query(sql, { replacements,
 class ErreurAchat extends Error {
   constructor(status, message, extra = {}) { super(message); this.status = status; Object.assign(this, extra); }
 }
-const CONFLITS = new Set(['FACTURE_INTANGIBLE', 'REGLEMENT_DEPASSE', 'PERIODE_FERMEE', 'EXERCICE_CLOS', 'ECRITURE_INTANGIBLE']);
+const CONFLITS = new Set(['AVOIR_DEPASSE', 'FACTURE_INTANGIBLE', 'REGLEMENT_DEPASSE', 'PERIODE_FERMEE', 'EXERCICE_CLOS', 'ECRITURE_INTANGIBLE']);
 const traduire = (err) => {
   if (err instanceof extractions.ErreurExtraction) return new ErreurAchat(err.status, err.message, err.doublon ? { doublon: err.doublon } : undefined);
   if (err instanceof ErreurAchat) return err;
@@ -120,6 +120,12 @@ const SENS = {
 };
 const sensDe = (s) => (s === 'client' ? 'client' : 'fournisseur');
 
+// Facture d'avoir client sur réclamation (091) : motif obligatoire, liste fermée.
+const MOTIFS_RECLAMATION = {
+  retour_marchandises: 'Retour de marchandises', erreur_prix: 'Erreur de prix', erreur_quantite: 'Erreur de quantité',
+  non_conforme: 'Produit ou prestation non conforme', remise: 'Remise accordée après facturation', annulation: 'Annulation de la vente', autre: 'Autre motif',
+};
+
 // Comptes autorisés selon le sens et le type d'achat de la catégorie.
 // Services extérieurs (088) : le compte du type est en 61 à 63 ; une ligne peut porter un autre compte de charges.
 const PREFIXES = { marchandises: ['60'], autres: ['6'], services: ['6'], immobilisation: ['2'] };
@@ -178,7 +184,8 @@ const referentiels = async (tenantId, sensBrut = 'fournisseur') => {
          AND NOT coalesce(est_virement_interne, false) ORDER BY code`, { tenantId, type: P.sensRubrique }),
   ]);
   return { sens, tiers, fournisseurs: tiers, categories, prestations: prestations.map((p) => ({ ...p, prix_achat: p.prix, prix_vente: p.prix })),
-    taxes, activites, ong, types_achat: config.TYPES_ACHAT, journaux, rubriques };
+    taxes, activites, ong, types_achat: config.TYPES_ACHAT, journaux, rubriques,
+    ...(sens === 'client' ? { motifs_reclamation: MOTIFS_RECLAMATION } : {}) };
 };
 
 // ── Liste unifiée (NJ FINANCE + NJ COMMERCIAL pour les fournisseurs) ───────
@@ -313,12 +320,18 @@ const lire = async (tenantId, origine, idBrut, sensBrut = 'fournisseur') => {
     if (!f) throw new ErreurAchat(404, 'Facture introuvable.');
     const lignes = await Q(
       `SELECT l.id::text AS id, l.ordre, l.prestation_id::text AS prestation_id, l.designation, l.quantite, l.prix_unitaire, l.remise_pct,
-              l.taxe_id::text AS taxe_id, l.taxe_taux, t.code AS taxe_code, l.compte, l.activite_id::text AS activite_id, l.montant_ht, l.montant_taxe
+              l.taxe_id::text AS taxe_id, l.taxe_taux, t.code AS taxe_code, l.compte, l.activite_id::text AS activite_id, l.montant_ht, l.montant_taxe,
+              l.ligne_origine_id::text AS ligne_origine_id,
+              (SELECT coalesce(sum(x.quantite), 0) FROM fin_facture_lignes x JOIN fin_factures a ON a.id = x.facture_id
+                WHERE x.ligne_origine_id = l.id AND a.statut <> 'annulee') AS credite_qte,
+              (SELECT coalesce(sum(x.montant_ht), 0) FROM fin_facture_lignes x JOIN fin_factures a ON a.id = x.facture_id
+                WHERE x.ligne_origine_id = l.id AND a.statut <> 'annulee') AS credite_ht
          FROM fin_facture_lignes l LEFT JOIN com_taxes t ON t.id = l.taxe_id WHERE l.facture_id = :fid ORDER BY l.ordre, l.id`, { fid });
     const avoirs = await Q(`SELECT id::text AS id, numero, reference, date_facture::text AS date_facture, total_ttc, statut
                               FROM fin_factures WHERE facture_origine_id = :fid ORDER BY id`, { fid });
     const [{ reste }] = await Q('SELECT fin_facture_reste(\'fin\', :fid) AS reste', { fid });
-    return { origine: 'fin', sens, facture: { ...f, identite_emetteur: undefined, fichier_chemin: undefined, fichier_sha256: undefined, statut_libelle: f.type === 'proforma' && f.statut === 'validee' ? 'Émise' : STATUTS[f.statut] },
+    return { origine: 'fin', sens, facture: { ...f, identite_emetteur: undefined, fichier_chemin: undefined, fichier_sha256: undefined,
+      reclamation_libelle: f.reclamation_motif ? MOTIFS_RECLAMATION[f.reclamation_motif] : null, statut_libelle: f.type === 'proforma' && f.statut === 'validee' ? 'Émise' : STATUTS[f.statut] },
       lignes, avoirs,
       piece_lue: f.sens === 'fournisseur' ? await extractions.pourFacture(tenantId, fid) : null,
       a_piece: Boolean(f.fichier_chemin),
@@ -428,12 +441,23 @@ const lireSaisie = async (tenantId, b, transaction, sens = 'fournisseur') => {
     const ligne = { prestation_id: null, designation: objet || cat.libelle, quantite: 1, prix_unitaire: ht / 100, remise_pct: 0,
       taxe_id: tx ? tx.id : null, taxe_taux: tx ? Number(tx.taux) : 0, activite_id: activiteId, compte, ht, taxe };
     return {
-      sens, type, tiers, tiersId, reference, dateFacture, echeance, cat, activiteId, origineId, lignes: [ligne],
+      sens, type, tiers, tiersId, reference, dateFacture, echeance, cat, activiteId, origineId, lignes: [ligne], reclamation: { motif: null, detail: '' },
       objet, observations: texte(b.observations, 2000, 'Observations'), conditions: '',
       ht, tva: taxe, ttc: ht + taxe,
     };
   }
   if (!Array.isArray(b.lignes) || !b.lignes.length) throw new ErreurAchat(400, 'Ajoutez au moins une ligne.');
+  // Facture d'avoir client (091) : réclamation motivée, produits repris de la facture réclamée.
+  let reclamation = { motif: null, detail: '' };
+  let lignesOrigine = null;
+  if (sens === 'client' && type === 'avoir') {
+    const motif = String(b.reclamation_motif || '');
+    if (!MOTIFS_RECLAMATION[motif]) throw new ErreurAchat(400, 'Motif de la réclamation : obligatoire.');
+    reclamation = { motif, detail: texte(b.reclamation_detail, 500, 'Commentaire de la réclamation', { obligatoire: motif === 'autre' }) };
+    lignesOrigine = new Map((await Q(
+      `SELECT id, prestation_id, designation, remise_pct, taxe_id, compte, activite_id FROM fin_facture_lignes WHERE facture_id = :origineId`,
+      { origineId }, { transaction })).map((l) => [String(l.id), l]));
+  }
   if (b.lignes.length > 200) throw new ErreurAchat(400, '200 lignes au plus.');
   const prestations = new Map((await Q(
     `SELECT p.id, p.taxe_id, coalesce(nullif(p.${P.colCompte}, ''), nullif(f.${P.colCompte}, ''), '') AS compte
@@ -452,6 +476,22 @@ const lireSaisie = async (tenantId, b, transaction, sens = 'fournisseur') => {
     const taxeId = id(l.taxe_id, `${quoi} : taxe`, { obligatoire: false });
     const tx = taxeId ? taxes.get(String(taxeId)) : null;
     if (taxeId && !tx) throw new ErreurAchat(400, `${quoi} : taxe introuvable.`);
+    if (lignesOrigine) {
+      // Le produit, sa taxe et son compte sont ceux de la ligne de la facture réclamée.
+      const o = lignesOrigine.get(String(l.ligne_origine_id || ''));
+      if (!o) throw new ErreurAchat(400, `${quoi} : choisissez un produit de la facture réclamée.`);
+      const txo = o.taxe_id ? taxes.get(String(o.taxe_id)) : null;
+      const lo = {
+        prestation_id: o.prestation_id, designation: o.designation, ligne_origine_id: Number(o.id),
+        quantite: nombre(l.quantite, `${quoi} : quantité créditée`, { min: 0.001, decimales: 3 }),
+        prix_unitaire: nombre(l.prix_unitaire, `${quoi} : prix unitaire HT crédité`, { min: 0 }),
+        remise_pct: Number(o.remise_pct) || 0, taxe_id: o.taxe_id, taxe_taux: txo ? Number(txo.taux) : 0, activite_id: o.activite_id || activiteId, compte: o.compte,
+      };
+      const mo = calculLigne(lo);
+      lo.ht = mo.ht; lo.taxe = mo.taxe;
+      lignes.push(lo);
+      continue;
+    }
     const ligne = {
       prestation_id: prestationId,
       designation: texte(l.designation, 300, `${quoi} : désignation`, { obligatoire: true }),
@@ -470,7 +510,7 @@ const lireSaisie = async (tenantId, b, transaction, sens = 'fournisseur') => {
   const tva = lignes.reduce((t, l) => t + l.taxe, 0);
   if (ht + tva <= 0) throw new ErreurAchat(400, 'Le montant du document est nul.');
   return {
-    sens, type, tiers, tiersId, reference, dateFacture, echeance, cat, activiteId, origineId, lignes,
+    sens, type, tiers, tiersId, reference, dateFacture, echeance, cat, activiteId, origineId, lignes, reclamation,
     objet: texte(b.objet, 300, 'Objet'), observations: texte(b.observations, 2000, 'Observations'),
     conditions: texte(b.conditions_paiement, 300, 'Conditions de paiement'),
     ht, tva, ttc: ht + tva,
@@ -506,10 +546,10 @@ const ecrireLignes = async (transaction, tenantId, fid, lignes) => {
   for (const l of lignes) {
     ordre += 1;
     await X(`INSERT INTO fin_facture_lignes (facture_id, tenant_id, ordre, prestation_id, designation, quantite, prix_unitaire, remise_pct,
-                                             taxe_id, taxe_taux, compte, activite_id, montant_ht, montant_taxe)
+                                             taxe_id, taxe_taux, compte, activite_id, montant_ht, montant_taxe, ligne_origine_id)
              VALUES (:fid, :tenantId, :ordre, :prestation_id, :designation, :quantite, :prix_unitaire, :remise_pct,
-                     :taxe_id, :taxe_taux, :compte, :activite_id, :ht, :taxe)`,
-    { fid, tenantId, ordre, ...l, ht: mt(l.ht), taxe: mt(l.taxe) }, { transaction });
+                     :taxe_id, :taxe_taux, :compte, :activite_id, :ht, :taxe, :ligne_origine_id)`,
+    { fid, tenantId, ordre, ...l, ligne_origine_id: l.ligne_origine_id || null, ht: mt(l.ht), taxe: mt(l.taxe) }, { transaction });
   }
 };
 
@@ -538,10 +578,11 @@ const creer = async ({ tenantId, userId, body, sens = 'fournisseur' }) => {
   await verifierDoublon(tenantId, s, null, transaction);
   const [[f]] = await X(
     `INSERT INTO fin_factures (tenant_id, sens, type, tiers_id, reference, date_facture, date_echeance, facture_origine_id, categorie_id,
-                               activite_id, objet, observations, conditions_paiement, total_ht, total_taxes, total_ttc, cree_par)
+                               activite_id, objet, observations, conditions_paiement, total_ht, total_taxes, total_ttc, cree_par,
+                               reclamation_motif, reclamation_detail)
      VALUES (:tenantId, :sens, :type, :tiersId, :reference, :dateFacture, :echeance, :origineId, :categorieId,
-             :activiteId, :objet, :observations, :conditions, :ht, :tva, :ttc, :userId) RETURNING id`,
-    { tenantId, sens: s.sens, conditions: s.conditions, type: s.type, tiersId: s.tiersId, reference: s.reference, dateFacture: s.dateFacture, echeance: s.echeance,
+             :activiteId, :objet, :observations, :conditions, :ht, :tva, :ttc, :userId, :recMotif, :recDetail) RETURNING id`,
+    { tenantId, sens: s.sens, recMotif: s.reclamation.motif, recDetail: s.reclamation.detail, conditions: s.conditions, type: s.type, tiersId: s.tiersId, reference: s.reference, dateFacture: s.dateFacture, echeance: s.echeance,
       origineId: s.origineId, categorieId: s.cat.id, activiteId: s.activiteId, objet: s.objet, observations: s.observations,
       ht: mt(s.ht), tva: mt(s.tva), ttc: mt(s.ttc), userId }, { transaction });
   await ecrireLignes(transaction, tenantId, f.id, s.lignes);
@@ -586,9 +627,9 @@ const modifier = async ({ tenantId, userId, id: idBrut, body, sens = 'fournisseu
   await X(`UPDATE fin_factures SET tiers_id = :tiersId, reference = :reference, date_facture = :dateFacture, date_echeance = :echeance,
                                    facture_origine_id = :origineId, categorie_id = :categorieId, activite_id = :activiteId, objet = :objet,
                                    observations = :observations, conditions_paiement = :conditions, total_ht = :ht, total_taxes = :tva,
-                                   total_ttc = :ttc, motif_renvoi = ''
+                                   total_ttc = :ttc, motif_renvoi = '', reclamation_motif = :recMotif, reclamation_detail = :recDetail
             WHERE id = :fid`,
-  { conditions: s.conditions, fid, tiersId: s.tiersId, reference: s.reference, dateFacture: s.dateFacture, echeance: s.echeance, origineId: s.origineId,
+  { conditions: s.conditions, fid, recMotif: s.reclamation.motif, recDetail: s.reclamation.detail, tiersId: s.tiersId, reference: s.reference, dateFacture: s.dateFacture, echeance: s.echeance, origineId: s.origineId,
     categorieId: s.cat.id, activiteId: s.activiteId, objet: s.objet, observations: s.observations,
     ht: mt(s.ht), tva: mt(s.tva), ttc: mt(s.ttc) }, { transaction });
   await ecrireLignes(transaction, tenantId, fid, s.lignes);
@@ -757,7 +798,7 @@ const lignesEcriture = async (transaction, tenantId, { type, typeAchat, compteTi
 // Identité de l'émetteur figée sur les documents clients (logo, NIU, RCCM…), comme NJ COMMERCIAL.
 const identiteFigee = async (tenantId) => JSON.stringify(await require('../entreprise.service').identiteDocuments(tenantId));
 
-const valider = async ({ tenantId, userId, id: idBrut, sens: sensBrut = 'fournisseur' }) => {
+const valider = async ({ tenantId, userId, role, id: idBrut, sens: sensBrut = 'fournisseur' }) => {
   const sens = sensDe(sensBrut);
   const P = SENS[sens];
   const fid = id(idBrut, 'Facture');
@@ -768,7 +809,12 @@ const valider = async ({ tenantId, userId, id: idBrut, sens: sensBrut = 'fournis
   const identite = sens === 'client' ? await identiteFigee(tenantId) : null;
   // Registre des achats (090) : une facture fournisseur restée en brouillon d'avant
   // s'enregistre sans contrôle de l'auteur (plus d'étape de validation).
-  return enTransaction((transaction) => validerDans(transaction, { tenantId, userId, fid, sens, identite, controleAuteur: sens === 'client' }));
+  // Facture d'avoir client (091) : le directeur seul la valide, même s'il l'a établie.
+  if (sens === 'client' && apercu.type === 'avoir' && role !== 'directeur') {
+    throw new ErreurAchat(403, 'Seul le directeur valide une facture d\'avoir.');
+  }
+  return enTransaction((transaction) => validerDans(transaction, { tenantId, userId, fid, sens, identite,
+    controleAuteur: sens === 'client' && apercu.type !== 'avoir' }));
 };
 
 // Validation (ou enregistrement direct d'une facture fournisseur, 090) : numéro et écriture.
@@ -1216,7 +1262,7 @@ const horsCaisseEnAttente = (tenantId) => Q(
     WHERE h.tenant_id = :tenantId AND h.statut = 'propose' ORDER BY h.propose_le`, { tenantId });
 
 module.exports = {
-  ErreurAchat, traduire, referentiels, lister, lire, piece, creer, modifier, supprimer, soumettre, renvoyer, valider, annuler,
+  ErreurAchat, traduire, MOTIFS_RECLAMATION, referentiels, lister, lire, piece, creer, modifier, supprimer, soumettre, renvoyer, valider, annuler,
   imputer, synchroniserCommercial, reglerParCaisse, retirerReglement, sortiesDisponibles, facturesOuvertes, echeancier,
   emettreProforma, transformerProforma, payer, proposerHorsCaisse, deciderHorsCaisse, retirerHorsCaisse, horsCaisseEnAttente,
   calculLigne, SENS,
