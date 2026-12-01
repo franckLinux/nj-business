@@ -351,12 +351,6 @@ export function AchatSaisiePage({ sens = 'fournisseur' }) {
   }
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   const setLigne = (i, k, v) => setF((x) => ({ ...x, lignes: x.lignes.map((l, j) => (j === i ? { ...l, [k]: v } : l)) }));
-  const choisirPrestation = (i, pid) => {
-    const p = ref.prestations.find((x) => x.id === pid);
-    setF((x) => ({ ...x, lignes: x.lignes.map((l, j) => (j !== i ? l : { ...l, prestation_id: pid,
-      ...(p ? { designation: l.designation || p.libelle, prix_unitaire: l.prix_unitaire || (p.prix !== null && p.prix !== undefined ? String(Number(p.prix)) : ''),
-        taxe_id: p.taxe_id || l.taxe_id, compte: p.compte || l.compte } : {}) })) }));
-  };
   const fournisseur = ref.tiers.find((t) => t.id === String(f.tiers_id));
   // Lot F7 : niveau de confiance d'un champ lu, tant que la valeur proposée n'a pas été changée.
   const champsLus = lecture?.champs || {};
@@ -448,7 +442,7 @@ export function AchatSaisiePage({ sens = 'fournisseur' }) {
               <input id="a-ech" className={aVerifier('date_echeance', f.date_echeance)} type="date" value={f.date_echeance} min={f.date_facture} onChange={set('date_echeance')} />
             </Champ>
           )}
-          <Champ label="Catégorie" requis id="a-cat" aide={categorie ? `${categorie.type_achat ? `${ref.types_achat[categorie.type_achat]} · ` : ''}compte par défaut ${categorie.compte_defaut}` : undefined}>
+          <Champ label={sens === 'client' ? 'Type de service (nature)' : 'Catégorie'} requis id="a-cat" aide={categorie ? `${categorie.type_achat ? `${ref.types_achat[categorie.type_achat]} · ` : ''}compte par défaut ${categorie.compte_defaut}` : undefined}>
             <select id="a-cat" value={f.categorie_id} disabled={avoir} onChange={set('categorie_id')}>
               {ref.categories.map((c) => <option key={c.id} value={c.id}>{c.libelle}</option>)}
             </select>
@@ -552,7 +546,7 @@ export function AchatSaisiePage({ sens = 'fournisseur' }) {
         <h3 className="fin-titre-section">Lignes</h3>
         <div className="cm-table-wrap">
           <table className="cm-table fin-table fin-saisie-lignes">
-            <thead><tr><th style={{ width: '18%' }}>Prestation</th><th>Désignation</th><th className="fin-num" style={{ width: 80 }}>Qté</th>
+            <thead><tr><th>Désignation</th><th className="fin-num" style={{ width: 80 }}>Qté</th>
               <th className="fin-num" style={{ width: 120 }}>Prix unit. HT</th><th className="fin-num" style={{ width: 70 }}>Remise %</th>
               <th style={{ width: 110 }}>Taxe</th><th style={{ width: 100 }}>Compte</th><th className="fin-num" style={{ width: 120 }}>Montant HT</th><th aria-label="Retirer" /></tr></thead>
             <tbody>
@@ -560,8 +554,6 @@ export function AchatSaisiePage({ sens = 'fournisseur' }) {
                 const m = calcul(l, ref.taxes);
                 return (
                   <tr key={i}>
-                    <td><select aria-label={`Prestation ligne ${i + 1}`} value={l.prestation_id} onChange={(e) => choisirPrestation(i, e.target.value)}>
-                      <option value="">—</option>{ref.prestations.map((p) => <option key={p.id} value={p.id}>{p.libelle}</option>)}</select></td>
                     <td><input aria-label={`Désignation ligne ${i + 1}`} value={l.designation} maxLength={300} onChange={(e) => setLigne(i, 'designation', e.target.value)} /></td>
                     <td><input aria-label={`Quantité ligne ${i + 1}`} className="fin-num" inputMode="decimal" value={l.quantite} onChange={(e) => setLigne(i, 'quantite', e.target.value)} /></td>
                     <td><input aria-label={`Prix ligne ${i + 1}`} className="fin-num" inputMode="decimal" value={l.prix_unitaire} onChange={(e) => setLigne(i, 'prix_unitaire', e.target.value)} /></td>

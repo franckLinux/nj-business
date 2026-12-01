@@ -11,9 +11,11 @@ import { Champ, Tiroir } from '@/components/commercial/ui';
 import { ChampCompte, Erreur, fmtCompta } from '@/pages/comptabilite/commun';
 
 const URL_COMPTES = '/finance/config/comptes';
+// Facture par type de service (01/12/2026, décision de Franck) : le catalogue des prestations
+// et ses familles sont retirés de l'écran (surplus d'information) ; la facture se fait par
+// type de service, c'est-à-dire la catégorie de produits et son compte. Les données restent.
 const SECTIONS = [
-  ['categories', 'Catégories'], ['prestations', 'Prestations et articles'], ['familles', 'Familles'],
-  ['modes', 'Modes de règlement'], ['taxes', 'Taxes'], ['numerotation', 'Numérotation'],
+  ['categories', 'Types de service (nature)'], ['modes', 'Modes de règlement'], ['taxes', 'Taxes'], ['numerotation', 'Numérotation'],
 ];
 const SENS = { produit: 'Produits', charge: 'Charges' };
 // Configuration → Achats (088, 30/11/2026) : les types d'achat de l'entreprise (catégories

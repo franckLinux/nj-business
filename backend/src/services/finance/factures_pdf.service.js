@@ -61,9 +61,10 @@ const generer = async (tenantId, idBrut) => {
     d.objet || (d.type === 'avoir' ? 'Avoir' : 'Prestations'),
     d.conditions_paiement ? `Paiement : ${d.conditions_paiement}` : '',
   ]]);
-  const cols = [['Réf.', 52, 'left'], ['Désignation', 170, 'left'], ['Qté', 42, 'right'], ['Unité', 36, 'left'],
+  // Facture par type de service (01/12/2026, décision de Franck) : plus de référence de prestation par ligne.
+  const cols = [['Désignation', 222, 'left'], ['Qté', 42, 'right'], ['Unité', 36, 'left'],
     ['P.U. HT', 66, 'right'], ['Rem.', 32, 'right'], ['Taxe', 40, 'right'], ['Montant HT', 77, 'right']];
-  y = mp.tableau(doc, y, cols, lignes.map((l) => [l.reference, l.designation, qte(l.quantite), l.unite, montant(l.prix_unitaire, devise),
+  y = mp.tableau(doc, y, cols, lignes.map((l) => [l.designation, qte(l.quantite), l.unite, montant(l.prix_unitaire, devise),
     Number(l.remise_pct) ? `${qte(l.remise_pct)} %` : '—', l.taxe_code ? `${qte(l.taxe_taux)} %` : '—', montant(l.montant_ht, devise)]));
 
   if (y > 590) { doc.addPage(); y = 50; }
