@@ -297,6 +297,7 @@ test('Fournisseur : « Enregistrer le paiement » crée la sortie de caisse (D 4
   const ref = (await appel('GET', '/finance/achats/referentiels', 'a', 'cai')).data;
   const cat = ref.categories.find((c) => c.code === 'FOURN').id;
   const f = await appel('POST', '/finance/achats', 'a', 'cai', { tiers_id: F.associe, reference: 'NF-9', date_facture: JOUR, categorie_id: cat,
+    nom_fichier: 'nf-9.pdf', data_base64: Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n').toString('base64'),
     lignes: [{ designation: 'Fournitures avancées par l\'associé', quantite: 1, prix_unitaire: 300000 }] });
   assert.equal(f.status, 201, f.message);
   assert.ok(f.data.numero, 'registre des achats (090) : enregistrée dès la saisie');

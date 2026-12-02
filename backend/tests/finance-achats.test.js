@@ -61,8 +61,10 @@ const mouvement = async ({ date, sortie, tiers = null, annule = null, rubrique =
     [C.a.tenant, date, MOIS[Number(date.slice(5, 7)) - 1], Number(date.slice(0, 4)), rubrique, sortie, C.a.caisse, tiers, annule, C.a.u.cai.id]);
   return String(r.id);
 };
+// 092 : la pièce jointe de la facture fournisseur est obligatoire.
+const PIECE = { nom_fichier: 'facture.pdf', data_base64: Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n').toString('base64') };
 const facture = (extra = {}) => ({
-  tiers_id: F.fourn, reference: 'FA-001', date_facture: `${AN}-03-10`, categorie_id: F.cat.FOURN, objet: 'Fournitures de bureau',
+  ...PIECE, tiers_id: F.fourn, reference: 'FA-001', date_facture: `${AN}-03-10`, categorie_id: F.cat.FOURN, objet: 'Fournitures de bureau',
   lignes: [{ designation: 'Ramettes et classeurs', quantite: 2, prix_unitaire: 50000, taxe_id: F.tva }], ...extra,
 });
 
@@ -117,6 +119,7 @@ after(async () => {
     const ids = [C.a.tenant, C.b.tenant].filter(Boolean);
     await cx.query('DELETE FROM fin_reglement_affectations WHERE tenant_id = ANY($1::uuid[])', [ids]);
     await cx.query('DELETE FROM fin_ordres_paiement WHERE tenant_id = ANY($1::uuid[])', [ids]);
+    await cx.query('DELETE FROM fin_demandes_avoir WHERE tenant_id = ANY($1::uuid[])', [ids]);
     await cx.query('DELETE FROM fin_imputations_externes WHERE tenant_id = ANY($1::uuid[])', [ids]);
     await cx.query('DELETE FROM fin_ecritures WHERE tenant_id = ANY($1::uuid[])', [ids]);
     await cx.query('DELETE FROM fin_factures WHERE tenant_id = ANY($1::uuid[])', [ids]);
@@ -354,8 +357,12 @@ test('Types d\'achat (088) : le tableau filtre par type d\'achat configuré', as
 // ── Registre des achats et autorisation de paiement (090) ──────────────────
 test('Registre (090) : montant global HT + TVA sans quantités, pièce jointe', async () => {
   const pdf = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n').toString('base64');
-  const base = { tiers_id: F.autre, date_facture: `${AN}-05-02`, categorie_id: F.cat.FOURN, objet: 'Entretien du véhicule' };
+  const base = { ...PIECE, tiers_id: F.autre, date_facture: `${AN}-05-02`, categorie_id: F.cat.FOURN, objet: 'Entretien du véhicule' };
   assert.equal((await appel('POST', '/finance/achats', 'a', 'cai', { ...base, reference: 'GL-0', montant_ht: 0, montant_tva: 0 })).status, 400, 'montant nul');
+  const { nom_fichier: _n, data_base64: _d, ...sansPiece } = base;
+  const nue = await appel('POST', '/finance/achats', 'a', 'cai', { ...sansPiece, reference: 'GL-499', montant_ht: 1000 });
+  assert.equal(nue.status, 400, 'pièce jointe obligatoire (092)');
+  assert.match(nue.message, /pièce jointe est obligatoire/);
   const r = await appel('POST', '/finance/achats', 'a', 'cai', { ...base, reference: 'GL-500', montant_ht: 250000, montant_tva: 48125,
     nom_fichier: 'gl-500.pdf', data_base64: pdf });
   assert.equal(r.status, 201, r.message);
@@ -457,17 +464,96 @@ test('Dettes fournisseurs (090) : total, par fournisseur, factures non payées',
   assert.equal(d.status, 200, d.message);
   const garage = d.data.fournisseurs.find((x) => x.tiers_id === F.autre);
   const g = garage.factures.find((f) => f.id === F.g);
-  assert.deepEqual([Number(g.total_ttc), Number(g.paye), Number(g.reste), Number(g.autorise)], [298125, 200000, 98125, 40000]);
+  assert.deepEqual([Number(g.total_ttc), Number(g.reste), Number(g.autorise)], [298125, 98125, 40000]);
   assert.equal(Number(garage.reste), garage.factures.reduce((t, f) => t + Number(f.reste), 0));
   assert.equal(Number(d.data.total), d.data.fournisseurs.reduce((t, x) => t + Number(x.reste), 0));
-  assert.deepEqual(g.reglements.map((r) => Number(r.montant)), [200000], 'détail du règlement de la facture en partie payée');
-  // Factures déjà payées (période) : la facture réglée par le tiers payeur, avec son règlement.
-  const papeterie = d.data.fournisseurs.find((x) => x.tiers_id === F.fourn);
-  const tp = papeterie.payees.find((f) => f.reference === 'FA-TP1');
-  assert.ok(tp, 'facture soldée listée');
-  assert.deepEqual([Number(tp.paye), tp.reglements[0].mode, tp.paye_le], [119250, 'Tiers payeur', `${AN}-03-20`]);
-  assert.equal(Number(d.data.paye_periode), d.data.fournisseurs.reduce((t, x) => t + Number(x.paye_periode), 0));
-  const avant = (await appel('GET', `/finance/achats/dettes?du=${AN - 1}-01-01&au=${AN - 1}-12-31`, 'a', 'cpt')).data;
-  assert.equal(avant.nombre_payees, 0, 'hors période');
   assert.equal((await appel('GET', '/finance/achats/dettes', 'b', 'dir')).data.fournisseurs.length, 0);
+});
+
+// ── 092 : autres taxes, demande d'avoir, avoir reçu, catégorie, paiement par un tiers ──
+test('Autres taxes (092) : précompte ajouté et retenue à la source, écriture et montant dû', async () => {
+  const t = await appel('POST', '/finance/config/taxes', 'a', 'dir', { code: 'PREC', intitule: 'Précompte sur achats', taux: 2, type: 'precompte',
+    compte_deductible: '4449', compte_collecte: '4449' });
+  assert.equal(t.status, 201, t.message);
+  const ret = await appel('POST', '/finance/config/taxes', 'a', 'dir', { code: 'RAS', intitule: 'Retenue à la source', taux: 5.5, type: 'autre',
+    compte_deductible: '4449', compte_collecte: '4441' });
+  assert.equal(ret.status, 201, ret.message);
+  F.prec = t.data.id; F.ras = ret.data.id;
+  const r = await appel('POST', '/finance/achats', 'a', 'cai', { ...PIECE, tiers_id: F.autre, reference: 'TX-1', date_facture: `${AN}-06-01`, categorie_id: F.cat.FOURN,
+    montant_ht: 100000, montant_tva: 19250, autres_taxes: [{ taxe_id: F.prec, montant: 2000 }, { taxe_id: F.ras, montant: 5500, sens: 'retenue' }] });
+  assert.equal(r.status, 201, r.message);
+  const d = (await appel('GET', `/finance/achats/fin/${r.data.id}`, 'a', 'cpt')).data;
+  assert.equal(Number(d.facture.total_ttc), 115750, 'HT + TVA + précompte − retenue');
+  assert.deepEqual(d.autres_taxes.map((x) => [x.code, Number(x.montant), x.sens]), [['PREC', 2000, 'ajoutee'], ['RAS', 5500, 'retenue']]);
+  assert.deepEqual(await lignesEcriture('fin_facture', r.data.id), ['6051 D100000', '4452 D19250', '4449 D2000', '4441 C5500', '401 C115750 T']);
+  const trop = await appel('POST', '/finance/achats', 'a', 'cai', { ...PIECE, tiers_id: F.autre, reference: 'TX-2', date_facture: `${AN}-06-01`, categorie_id: F.cat.FOURN,
+    montant_ht: 1000, autres_taxes: [{ taxe_id: F.ras, montant: 2000, sens: 'retenue' }] });
+  assert.equal(trop.status, 400, 'les retenues ne dépassent pas la facture');
+  F.tx = r.data.id;
+});
+
+test('Demande d\'avoir (092) : dans la facture, montant retenu sur le paiement, avoir reçu rapproché', async () => {
+  const r = await appel('POST', '/finance/achats', 'a', 'cai', { ...PIECE, tiers_id: F.autre, reference: 'DA-1', date_facture: `${AN}-06-05`, categorie_id: F.cat.FOURN,
+    montant_ht: 200000, montant_tva: 38500, demande_avoir: { motif: 'non_commande', detail: 'Cartouches non commandées', montant: 59625 } });
+  assert.equal(r.status, 201, r.message);
+  assert.match(r.data.demande_avoir.numero, new RegExp(`^DAV-${new Date().getFullYear()}-00001$`));
+  F.da = r.data.id; F.dav = r.data.demande_avoir.id;
+  const aut = (await appel('GET', '/finance/achats/a-autoriser', 'a', 'dir')).data.factures.find((f) => f.id === F.da);
+  assert.deepEqual([Number(aut.reste), Number(aut.retenu), Number(aut.a_autoriser)], [238500, 59625, 178875]);
+  const trop = await appel('POST', '/finance/ordres-paiement', 'a', 'dir', { facture_type: 'fin', facture_id: F.da, montant: 200000 });
+  assert.equal(trop.status, 409, 'le montant réclamé ne s\'autorise pas');
+  assert.match(trop.message, /demande d'avoir/);
+  assert.equal((await appel('POST', '/finance/ordres-paiement', 'a', 'dir', { facture_type: 'fin', facture_id: F.da })).data.montant, '178875.00');
+  assert.equal((await appel('POST', '/finance/achats', 'a', 'cai', { ...PIECE, tiers_id: F.autre, reference: 'DA-2', date_facture: `${AN}-06-05`, categorie_id: F.cat.FOURN,
+    montant_ht: 1000, demande_avoir: { motif: 'erreur_prix', montant: 5000 } })).status, 409, 'jamais plus que la facture');
+  assert.equal((await appel('POST', '/finance/achats', 'a', 'cai', { ...PIECE, tiers_id: F.autre, reference: 'DA-3', date_facture: `${AN}-06-05`, categorie_id: F.cat.FOURN,
+    montant_ht: 1000, demande_avoir: { motif: '', montant: 100 } })).status, 400, 'motif obligatoire');
+  // Avoir reçu par rapport à la demande : écart gardé (réclamé 59 625, reçu 47 700).
+  const av = await appel('POST', '/finance/achats', 'a', 'cai', { ...PIECE, tiers_id: F.autre, type: 'avoir', facture_origine_id: F.da, demande_avoir_id: F.dav,
+    reference: 'AV-DA-1', date_facture: `${AN}-06-20`, categorie_id: F.cat.FOURN, montant_ht: 40000, montant_tva: 7700 });
+  assert.equal(av.status, 201, av.message);
+  const liste = (await appel('GET', '/finance/achats/demandes-avoir', 'a', 'cpt')).data;
+  const dem = liste.demandes.find((x) => x.id === F.dav);
+  assert.deepEqual([dem.statut, dem.avoir_numero, Number(dem.ecart), dem.motif_libelle], ['recue', av.data.numero, -11925, 'Produit non commandé']);
+  assert.equal((await appel('POST', '/finance/achats', 'a', 'cai', { ...PIECE, tiers_id: F.autre, type: 'avoir', facture_origine_id: F.da, demande_avoir_id: F.dav,
+    reference: 'AV-DA-2', date_facture: `${AN}-06-20`, categorie_id: F.cat.FOURN, montant_ht: 100 })).status, 409, 'demande déjà reçue');
+  // Annuler l'avoir reçu remet la demande en attente.
+  assert.equal((await appel('POST', `/finance/achats/fin/${av.data.id}/annuler`, 'a', 'cpt', { motif: 'Avoir saisi deux fois' })).status, 200);
+  assert.equal((await sql('SELECT statut FROM fin_demandes_avoir WHERE id = $1', [F.dav]))[0].statut, 'en_attente');
+  // Demande faite plus tard depuis la fiche, puis abandonnée par le directeur.
+  const tard = await appel('POST', `/finance/achats/fin/${F.tx}/demande-avoir`, 'a', 'cai', { motif: 'erreur_prix', montant: 10000 });
+  assert.equal(tard.status, 201, tard.message);
+  assert.equal((await appel('POST', `/finance/achats/demandes-avoir/${tard.data.id}/abandonner`, 'a', 'cpt', { motif: 'x' })).status, 403);
+  assert.equal((await appel('POST', `/finance/achats/demandes-avoir/${tard.data.id}/abandonner`, 'a', 'dir', { motif: 'Le fournisseur maintient son prix' })).status, 200);
+  await assert.rejects(sql('DELETE FROM fin_demandes_avoir WHERE id = $1', [tard.data.id]), /DEMANDE_NON_SUPPRIMABLE/);
+});
+
+test('Catégorie créée depuis la facture (092) et paiement par un tiers (directeur seul, plafonné)', async () => {
+  const c = await appel('POST', '/finance/achats/categories', 'a', 'cai', { libelle: 'Frais de télécommunication', type_achat: 'services', compte_defaut: '6281' });
+  assert.equal(c.status, 201, c.message);
+  assert.equal(c.data.code, 'FRAIS_DE_TEL');
+  assert.equal((await appel('POST', '/finance/achats/categories', 'a', 'cai', { libelle: 'Mauvais compte', type_achat: 'services', compte_defaut: '6051' })).status, 400);
+  const ref = (await appel('GET', '/finance/achats/referentiels', 'a', 'cai')).data;
+  assert.ok(ref.categories.some((x) => x.id === c.data.id && x.onglet));
+  const r = await appel('POST', '/finance/achats', 'a', 'cai', { ...PIECE, tiers_id: F.autre, reference: 'TEL-11', date_facture: `${AN}-07-01`, categorie_id: c.data.id, montant_ht: 30000 });
+  assert.equal(r.status, 201, r.message);
+  assert.deepEqual(await lignesEcriture('fin_facture', r.data.id), ['6281 D30000', '401 C30000 T']);
+  const corps = { facture_type: 'fin', facture_id: r.data.id, nature: 'tiers_payeur', tiers_id: F.fourn, compte: '458', date: `${AN}-07-02`, montant: 30000,
+    reference: 'VIR-77', valider: true, ...PIECE };
+  const trop = await appel('POST', '/finance/reglements/hors-caisse', 'a', 'dir', { ...corps, montant: 30001 });
+  assert.equal(trop.status, 409);
+  const p = await appel('POST', '/finance/reglements/hors-caisse', 'a', 'dir', corps);
+  assert.equal(p.status, 201, p.message);
+  assert.equal(p.data.statut, 'valide');
+  assert.equal(Number((await appel('GET', `/finance/achats/fin/${r.data.id}`, 'a', 'cpt')).data.reste), 0);
+  const piece = await fetch(`${BASE}/finance/achats/hors-caisse/${p.data.id}/piece`, { headers: { Authorization: `Bearer ${C.a.u.cpt.token}` } });
+  assert.equal(piece.status, 200);
+});
+
+test('Dettes fournisseurs (092) : les dettes seulement, avec le montant réclamé', async () => {
+  const d = (await appel('GET', '/finance/achats/dettes', 'a', 'cpt')).data;
+  assert.equal(d.fournisseurs[0].payees, undefined, 'plus le détail de ce qui est payé');
+  const garage = d.fournisseurs.find((x) => x.tiers_id === F.autre);
+  assert.equal(Number(garage.factures.find((f) => f.id === F.da).retenu), 59625);
+  assert.equal(Number(d.retenu), 59625);
 });

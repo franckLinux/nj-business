@@ -41,7 +41,7 @@ const X = (sql, replacements, opts = {}) => sequelize.query(sql, { replacements,
 class ErreurAchat extends Error {
   constructor(status, message, extra = {}) { super(message); this.status = status; Object.assign(this, extra); }
 }
-const CONFLITS = new Set(['AVOIR_DEPASSE', 'FACTURE_INTANGIBLE', 'REGLEMENT_DEPASSE', 'PERIODE_FERMEE', 'EXERCICE_CLOS', 'ECRITURE_INTANGIBLE']);
+const CONFLITS = new Set(['DEMANDE_PLAFOND', 'DEMANDE_TRAITEE', 'DEMANDE_NON_SUPPRIMABLE', 'DEMANDE_AVOIR', 'AVOIR_DEPASSE', 'FACTURE_INTANGIBLE', 'REGLEMENT_DEPASSE', 'PERIODE_FERMEE', 'EXERCICE_CLOS', 'ECRITURE_INTANGIBLE']);
 const traduire = (err) => {
   if (err instanceof extractions.ErreurExtraction) return new ErreurAchat(err.status, err.message, err.doublon ? { doublon: err.doublon } : undefined);
   if (err instanceof ErreurAchat) return err;
@@ -185,7 +185,7 @@ const referentiels = async (tenantId, sensBrut = 'fournisseur') => {
   ]);
   return { sens, tiers, fournisseurs: tiers, categories, prestations: prestations.map((p) => ({ ...p, prix_achat: p.prix, prix_vente: p.prix })),
     taxes, activites, ong, types_achat: config.TYPES_ACHAT, journaux, rubriques,
-    ...(sens === 'client' ? { motifs_reclamation: MOTIFS_RECLAMATION } : {}) };
+    ...(sens === 'client' ? { motifs_reclamation: MOTIFS_RECLAMATION } : { motifs_demande_avoir: MOTIFS_DEMANDE_AVOIR }) };
 };
 
 // ── Liste unifiée (NJ FINANCE + NJ COMMERCIAL pour les fournisseurs) ───────
@@ -335,6 +335,12 @@ const lire = async (tenantId, origine, idBrut, sensBrut = 'fournisseur') => {
       lignes, avoirs,
       piece_lue: f.sens === 'fournisseur' ? await extractions.pourFacture(tenantId, fid) : null,
       a_piece: Boolean(f.fichier_chemin),
+      // 092 : autres taxes (ajoutées ou retenues) et demandes d'avoir.
+      autres_taxes: await Q(`SELECT x.id::text AS id, x.taxe_id::text AS taxe_id, t.code, t.intitule, x.base, x.taux, x.montant, x.sens
+                               FROM fin_facture_taxes x JOIN com_taxes t ON t.id = x.taxe_id WHERE x.facture_id = :fid ORDER BY x.ordre, x.id`, { fid }),
+      demandes_avoir: f.sens === 'fournisseur'
+        ? (await Q(`${SELECT_DEMANDES} WHERE d.facture_id = :fid OR d.avoir_id = :fid ORDER BY d.id`, { fid })).map(presenterDemande) : [],
+      retenu: f.sens === 'fournisseur' && f.type === 'facture' ? (await Q(`SELECT fin_facture_retenu('fin', :fid) AS r`, { fid }))[0].r : '0',
       // 090 : paiements autorisés par le directeur (en attente, payés, retirés, refusés).
       ordres_paiement: f.sens === 'fournisseur' && f.type === 'facture' ? await require('./ordres_paiement.service').pourFacture(tenantId, 'fin', fid) : [],
       reglements: f.type === 'facture' ? await affectationsDe(tenantId, 'fin', fid) : [],
@@ -379,6 +385,23 @@ const piece = async (tenantId, idBrut) => {
   return { chemin: pv.cheminComplet(f.fichier_chemin), nom: f.fichier_nom || 'facture', mime: f.fichier_mime || 'application/octet-stream' };
 };
 
+const pieceHorsCaisse = async (tenantId, idBrut) => {
+  const hid = id(idBrut, 'Règlement');
+  const [h] = await Q('SELECT fichier_chemin, fichier_nom, fichier_mime FROM fin_reglements_hors_caisse WHERE id = :hid AND tenant_id = :tenantId', { hid, tenantId });
+  if (!h?.fichier_chemin) throw new ErreurAchat(404, 'Aucune pièce jointe pour ce règlement.');
+  return { chemin: pv.cheminComplet(h.fichier_chemin), nom: h.fichier_nom || 'piece', mime: h.fichier_mime || 'application/octet-stream' };
+};
+
+// 092 : derniers paiements par un tiers (validés), pour l'écran du directeur.
+const paiementsTiers = async (tenantId) => ({ paiements: await Q(
+  `SELECT h.id::text AS id, h.date_reglement::text AS date_reglement, h.montant, h.reference, h.compte, t.nom AS tiers_nom,
+          coalesce(f.numero, c.numero) AS facture_numero, (h.fichier_chemin IS NOT NULL) AS a_piece, h.fichier_nom
+     FROM fin_reglements_hors_caisse h LEFT JOIN registre_tiers t ON t.id = h.tiers_id
+     LEFT JOIN fin_factures f ON h.facture_type = 'fin' AND f.id = h.facture_id
+     LEFT JOIN com_factures_fournisseurs c ON h.facture_type = 'com_ff' AND c.id = h.facture_id
+    WHERE h.tenant_id = :tenantId AND h.nature = 'tiers_payeur' AND h.statut = 'valide'
+    ORDER BY h.date_reglement DESC, h.id DESC LIMIT 30`, { tenantId }) });
+
 const lignesCommercial = (fid, transaction) => Q(
   `SELECT l.id::text AS id, l.ordre, l.article_id::text AS article_id, l.designation, l.unite, l.quantite, l.prix_unitaire, l.remise_pct,
           l.taxe_id::text AS taxe_id, l.taxe_code, l.taxe_taux, l.montant_ht, l.montant_taxe,
@@ -389,6 +412,34 @@ const lignesCommercial = (fid, transaction) => Q(
     WHERE l.facture_id = :fid ORDER BY l.ordre, l.id`, { fid }, { transaction });
 
 // ── Saisie d'une facture (brouillon) ────────────────────────────────────────
+// Autres taxes d'une facture fournisseur (092) : précompte, timbre… en plus de la TVA,
+// autant qu'il le faut ; chacune s'ajoute au montant dû ou en est retenue (retenue à la source).
+const lireAutresTaxes = async (tenantId, b, transaction) => {
+  const brut = Array.isArray(b.autres_taxes) ? b.autres_taxes.filter((t) => t && (t.taxe_id || t.montant)) : [];
+  if (brut.length > 20) throw new ErreurAchat(400, 'Autres taxes : 20 au plus.');
+  const liste = [];
+  for (const [i, t] of brut.entries()) {
+    const quoi = `Taxe ${i + 1}`;
+    const taxeId = id(t.taxe_id, `${quoi} : taxe`, { obligatoire: true });
+    const [tx] = await Q('SELECT id, code, taux FROM com_taxes WHERE id = :taxeId AND tenant_id = :tenantId', { taxeId, tenantId }, { transaction });
+    if (!tx) throw new ErreurAchat(400, `${quoi} : taxe inconnue.`);
+    const montant = cts(nombre(t.montant, `${quoi} : montant`, { min: 0.01 }));
+    const sensTaxe = t.sens === 'retenue' ? 'retenue' : 'ajoutee';
+    const base = t.base === undefined || t.base === null || t.base === '' ? null : cts(nombre(t.base, `${quoi} : base`, { min: 0 }));
+    liste.push({ taxe_id: Number(tx.id), code: tx.code, taux: Number(tx.taux), montant, sens: sensTaxe, base });
+  }
+  const net = liste.reduce((s2, t) => s2 + (t.sens === 'retenue' ? -t.montant : t.montant), 0);
+  return { liste, net };
+};
+const ecrireAutresTaxes = async (transaction, tenantId, fid, liste) => {
+  await X('DELETE FROM fin_facture_taxes WHERE facture_id = :fid', { fid }, { transaction });
+  for (const [ordre, t] of liste.entries()) {
+    await X(`INSERT INTO fin_facture_taxes (tenant_id, facture_id, ordre, taxe_id, base, taux, montant, sens)
+             VALUES (:tenantId, :fid, :ordre, :taxeId, :base, :taux, :montant, :sens)`,
+    { tenantId, fid, ordre, taxeId: t.taxe_id, base: t.base === null ? null : mt(t.base), taux: t.taux, montant: mt(t.montant), sens: t.sens }, { transaction });
+  }
+};
+
 const lireSaisie = async (tenantId, b, transaction, sens = 'fournisseur') => {
   const P = SENS[sens];
   const type = b.type === 'avoir' ? 'avoir' : (b.type === 'proforma' && sens === 'client' ? 'proforma' : 'facture');
@@ -428,6 +479,8 @@ const lireSaisie = async (tenantId, b, transaction, sens = 'fournisseur') => {
     const ht = cts(nombre(b.montant_ht, 'Montant HT', { min: 0 }));
     const taxe = b.montant_tva === undefined || b.montant_tva === null || b.montant_tva === '' ? 0 : cts(nombre(b.montant_tva, 'TVA', { min: 0 }));
     if (ht + taxe <= 0) throw new ErreurAchat(400, 'Le montant de la facture est nul.');
+    const autres = await lireAutresTaxes(tenantId, b, transaction);
+    if (ht + taxe + autres.net <= 0) throw new ErreurAchat(400, 'Les retenues dépassent le montant de la facture.');
     let tx = null;
     if (taxe > 0) {
       const taxeId = id(b.taxe_id, 'Taxe', { obligatoire: false });
@@ -437,13 +490,14 @@ const lireSaisie = async (tenantId, b, transaction, sens = 'fournisseur') => {
       if (!tx) throw new ErreurAchat(400, 'TVA : paramétrez la taxe TVA (compte de TVA déductible) dans Configuration → Facturation.');
     }
     const objet = texte(b.objet, 300, 'Objet');
-    const compte = await verifierCompte(tenantId, String(b.compte || '').trim() || cat.compte_defaut, cat.type_achat, 'Compte', transaction, sens);
+    // 092 : plus de compte saisi sur la facture : c'est celui de la catégorie.
+    const compte = await verifierCompte(tenantId, cat.compte_defaut, cat.type_achat, 'Compte de la catégorie', transaction, sens);
     const ligne = { prestation_id: null, designation: objet || cat.libelle, quantite: 1, prix_unitaire: ht / 100, remise_pct: 0,
       taxe_id: tx ? tx.id : null, taxe_taux: tx ? Number(tx.taux) : 0, activite_id: activiteId, compte, ht, taxe };
     return {
       sens, type, tiers, tiersId, reference, dateFacture, echeance, cat, activiteId, origineId, lignes: [ligne], reclamation: { motif: null, detail: '' },
       objet, observations: texte(b.observations, 2000, 'Observations'), conditions: '',
-      ht, tva: taxe, ttc: ht + taxe,
+      ht, tva: taxe + autres.net, ttc: ht + taxe + autres.net, autresTaxes: autres.liste,
     };
   }
   if (!Array.isArray(b.lignes) || !b.lignes.length) throw new ErreurAchat(400, 'Ajoutez au moins une ligne.');
@@ -513,7 +567,7 @@ const lireSaisie = async (tenantId, b, transaction, sens = 'fournisseur') => {
     sens, type, tiers, tiersId, reference, dateFacture, echeance, cat, activiteId, origineId, lignes, reclamation,
     objet: texte(b.objet, 300, 'Objet'), observations: texte(b.observations, 2000, 'Observations'),
     conditions: texte(b.conditions_paiement, 300, 'Conditions de paiement'),
-    ht, tva, ttc: ht + tva,
+    ht, tva, ttc: ht + tva, autresTaxes: [],
   };
 };
 
@@ -572,6 +626,8 @@ const enregistrerPiece = async (transaction, tenantId, fid, piece) => {
 const creer = async ({ tenantId, userId, body, sens = 'fournisseur' }) => {
   const registre = sensDe(sens) === 'fournisseur';
   const piece = registre ? lirePiece(body) : null;
+  // 092 : la pièce jointe est obligatoire (ou la pièce lue par la lecture automatique).
+  if (registre && !piece && !body?.extraction_id) throw new ErreurAchat(400, 'Joignez la facture du fournisseur (PDF ou photo) : la pièce jointe est obligatoire.');
   if (registre) await preparerComptabilite(tenantId, userId, date(body?.date_facture, 'Date', { obligatoire: true }));
   return enTransaction(async (transaction) => {
   const s = await lireSaisie(tenantId, body, transaction, sensDe(sens));
@@ -586,6 +642,7 @@ const creer = async ({ tenantId, userId, body, sens = 'fournisseur' }) => {
       origineId: s.origineId, categorieId: s.cat.id, activiteId: s.activiteId, objet: s.objet, observations: s.observations,
       ht: mt(s.ht), tva: mt(s.tva), ttc: mt(s.ttc), userId }, { transaction });
   await ecrireLignes(transaction, tenantId, f.id, s.lignes);
+  if (s.autresTaxes?.length) await ecrireAutresTaxes(transaction, tenantId, f.id, s.autresTaxes);
   // Lot F7 : facture saisie à partir d'une pièce lue (et vérifiée par la personne qui l'enregistre).
   if (body.extraction_id) {
     if (s.sens !== 'fournisseur') throw new ErreurAchat(400, 'La lecture automatique concerne les factures fournisseurs.');
@@ -597,12 +654,116 @@ const creer = async ({ tenantId, userId, body, sens = 'fournisseur' }) => {
     await X(`INSERT INTO audit_log (tenant_id, user_id, action, entite, entite_id, nouvelle_valeur)
              VALUES (:tenantId, :userId, 'FACTURE_FOURNISSEUR_ENREGISTREE', 'fin_factures', :fid, CAST(:v AS jsonb))`,
     { tenantId, userId, fid: String(f.id), v: JSON.stringify({ numero: v.numero, reference: s.reference, tiers: s.tiers.nom, ttc: mt(s.ttc) }) }, { transaction });
-    return { id: String(f.id), numero: v.numero, statut: v.statut };
+    // 092 : demande d'avoir faite dans la facture ; avoir reçu rapproché de sa demande.
+    let demande = null;
+    if (s.type === 'facture' && body.demande_avoir && (body.demande_avoir.montant || body.demande_avoir.motif)) {
+      demande = await creerDemandeAvoir(transaction, { tenantId, userId, fid: f.id, b: body.demande_avoir });
+    }
+    if (s.type === 'avoir' && body.demande_avoir_id) await rapprocherAvoir(transaction, { tenantId, userId, avoirId: f.id, origineId: s.origineId, demandeId: body.demande_avoir_id });
+    return { id: String(f.id), numero: v.numero, statut: v.statut, ...(demande ? { demande_avoir: demande } : {}) };
   }
   if (body.soumettre) await X(`UPDATE fin_factures SET statut = 'a_valider', soumis_par = :userId, soumis_le = NOW() WHERE id = :fid`,
     { userId, fid: f.id }, { transaction });
   return { id: String(f.id) };
   });
+};
+
+// ── Demandes d'avoir aux fournisseurs (092) ──────────────────────────────────
+const MOTIFS_DEMANDE_AVOIR = {
+  non_commande: 'Produit non commandé', erreur_prix: 'Erreur de prix', erreur_quantite: 'Erreur de quantité',
+  non_conforme: 'Produit non conforme ou défectueux', autre: 'Autre motif',
+};
+const creerDemandeAvoir = async (transaction, { tenantId, userId, fid, b }) => {
+  const motif = String(b?.motif || '');
+  if (!MOTIFS_DEMANDE_AVOIR[motif]) throw new ErreurAchat(400, 'Demande d\'avoir : choisissez le motif.');
+  const detail = texte(b?.detail, 500, 'Demande d\'avoir : précision', { obligatoire: motif === 'autre' });
+  const montant = nombre(b?.montant, 'Demande d\'avoir : montant réclamé', { min: 0.01 });
+  // Numéro DAV-AAAA-NNNNN, continu par client et par année.
+  await X('SELECT pg_advisory_xact_lock(hashtext(:k))', { k: `fin_demandes_avoir:${tenantId}` }, { transaction });
+  const an = new Date().getFullYear();
+  const [{ n }] = await Q(`SELECT coalesce(max(substring(numero from '(\\d+)$')::int), 0) + 1 AS n FROM fin_demandes_avoir
+                            WHERE tenant_id = :tenantId AND numero LIKE :p`, { tenantId, p: `DAV-${an}-%` }, { transaction });
+  const numero = `DAV-${an}-${String(n).padStart(5, '0')}`;
+  const [[d]] = await X(`INSERT INTO fin_demandes_avoir (tenant_id, numero, facture_id, motif, detail, montant, demande_par)
+                         VALUES (:tenantId, :numero, :fid, :motif, :detail, :montant, :userId) RETURNING id`,
+  { tenantId, numero, fid, motif, detail, montant: montant.toFixed(2), userId }, { transaction });
+  return { id: String(d.id), numero };
+};
+const demanderAvoir = ({ tenantId, userId, id: idBrut, body }) => enTransaction(async (transaction) => {
+  const fid = id(idBrut, 'Facture');
+  const f = await verrouiller(tenantId, fid, transaction, 'fournisseur');
+  if (f.type !== 'facture' || f.statut !== 'validee') throw new ErreurAchat(409, 'Une demande d\'avoir porte sur une facture enregistrée.');
+  // Le montant réclamé ne peut pas dépasser ce qui reste à payer et n'est pas déjà autorisé.
+  const [{ reste, att, ret }] = await Q(`SELECT fin_facture_reste('fin', :fid) AS reste, fin_facture_retenu('fin', :fid) AS ret,
+      (SELECT coalesce(sum(montant), 0) FROM fin_ordres_paiement WHERE facture_type = 'fin' AND facture_id = :fid AND statut = 'en_attente') AS att`,
+  { fid }, { transaction });
+  const dispo = cts(reste) - cts(att) - cts(ret);
+  if (cts(nombre(body?.montant, 'Montant réclamé', { min: 0.01 })) > dispo) {
+    throw new ErreurAchat(409, `Le montant réclamé dépasse ce qui reste à payer sans autorisation en cours (${mt(Math.max(dispo, 0))}).`);
+  }
+  return creerDemandeAvoir(transaction, { tenantId, userId, fid, b: body });
+});
+// L'avoir reçu solde la demande (écart conservé : réclamé / reçu).
+const rapprocherAvoir = async (transaction, { tenantId, userId, avoirId, origineId, demandeId }) => {
+  const did = id(demandeId, 'Demande d\'avoir');
+  const [d] = await Q('SELECT id, facture_id, statut FROM fin_demandes_avoir WHERE id = :did AND tenant_id = :tenantId FOR UPDATE', { did, tenantId }, { transaction });
+  if (!d) throw new ErreurAchat(404, 'Demande d\'avoir introuvable.');
+  if (String(d.facture_id) !== String(origineId)) throw new ErreurAchat(400, 'L\'avoir doit porter sur la facture de la demande.');
+  if (d.statut !== 'en_attente') throw new ErreurAchat(409, 'Cette demande d\'avoir est déjà traitée.');
+  await X(`UPDATE fin_demandes_avoir SET statut = 'recue', avoir_id = :avoirId, traite_par = :userId, traite_le = NOW() WHERE id = :did`,
+    { avoirId, userId, did }, { transaction });
+};
+// Le directeur abandonne une demande (le fournisseur refuse) : le montant redevient payable.
+const abandonnerDemande = ({ tenantId, userId, role, id: idBrut, body }) => enTransaction(async (transaction) => {
+  if (role !== 'directeur') throw new ErreurAchat(403, 'Seul le directeur abandonne une demande d\'avoir.');
+  const did = id(idBrut, 'Demande d\'avoir');
+  const motif = texte(body?.motif, 500, 'Motif de l\'abandon', { obligatoire: true });
+  const [, meta] = await X(`UPDATE fin_demandes_avoir SET statut = 'abandonnee', motif_abandon = :motif, traite_par = :userId, traite_le = NOW()
+                             WHERE id = :did AND tenant_id = :tenantId AND statut = 'en_attente'`, { motif, userId, did, tenantId }, { transaction });
+  if (meta.rowCount !== 1) throw new ErreurAchat(409, 'Cette demande d\'avoir n\'est plus en attente.');
+  return { statut: 'abandonnee' };
+});
+const SELECT_DEMANDES = `
+  SELECT d.id::text AS id, d.numero, d.motif, d.detail, d.montant, d.statut, d.demande_le, d.traite_le, d.motif_abandon,
+         d.facture_id::text AS facture_id, f.numero AS facture_numero, f.reference AS facture_reference, f.date_facture::text AS date_facture,
+         f.total_ttc AS facture_ttc, t.id::text AS tiers_id, t.nom AS tiers_nom, u.username AS demande_par_nom,
+         d.avoir_id::text AS avoir_id, a.numero AS avoir_numero, a.reference AS avoir_reference, a.total_ttc AS avoir_ttc, a.date_facture::text AS avoir_date
+    FROM fin_demandes_avoir d JOIN fin_factures f ON f.id = d.facture_id JOIN registre_tiers t ON t.id = f.tiers_id
+    LEFT JOIN fin_factures a ON a.id = d.avoir_id LEFT JOIN users u ON u.id = d.demande_par`;
+const presenterDemande = (d) => ({ ...d, motif_libelle: MOTIFS_DEMANDE_AVOIR[d.motif],
+  ecart: d.avoir_id ? mt(cts(d.avoir_ttc) - cts(d.montant)) : null });
+const listerDemandes = async (tenantId, q = {}) => {
+  const statut = ['en_attente', 'recue', 'abandonnee'].includes(q.statut) ? q.statut : null;
+  const tiers = q.tiers_id ? id(q.tiers_id, 'Fournisseur') : null;
+  const du = /^\d{4}-\d{2}-\d{2}$/.test(String(q.du || '')) ? q.du : null;
+  const au = /^\d{4}-\d{2}-\d{2}$/.test(String(q.au || '')) ? q.au : null;
+  const rows = await Q(`${SELECT_DEMANDES}
+     WHERE d.tenant_id = :tenantId AND (CAST(:statut AS TEXT) IS NULL OR d.statut = :statut)
+       AND (CAST(:tiers AS BIGINT) IS NULL OR f.tiers_id = :tiers)
+       AND (CAST(:du AS DATE) IS NULL OR d.demande_le::date >= :du) AND (CAST(:au AS DATE) IS NULL OR d.demande_le::date <= :au)
+     ORDER BY d.id DESC LIMIT 1000`, { tenantId, statut, tiers, du, au });
+  const demandes = rows.map(presenterDemande);
+  const somme = (st) => mt(demandes.filter((d) => d.statut === st).reduce((t, d) => t + cts(d.montant), 0));
+  return { demandes, motifs: MOTIFS_DEMANDE_AVOIR,
+    totaux: { en_attente: somme('en_attente'), recue: somme('recue'), abandonnee: somme('abandonnee'),
+      avoirs_recus: mt(demandes.filter((d) => d.avoir_id).reduce((t, d) => t + cts(d.avoir_ttc), 0)) } };
+};
+
+// ── Catégorie d'achat créée depuis la facture (092) ─────────────────────────
+const creerCategorie = async ({ tenantId, userId, body }) => {
+  const libelle = texte(body?.libelle, 120, 'Libellé', { obligatoire: true });
+  const base = libelle.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 12) || 'CAT';
+  const pris = new Set((await Q('SELECT code FROM fin_categories WHERE tenant_id = :tenantId', { tenantId })).map((c) => c.code));
+  let code = base;
+  for (let i = 2; pris.has(code); i += 1) code = `${base.slice(0, 12)}_${i}`;
+  try {
+    const r = await config.enregistrerCategorie({ tenantId, userId, body: { code, libelle, sens: 'charge', type_achat: body?.type_achat,
+      compte_defaut: body?.compte_defaut, onglet: true, actif: true } });
+    return { id: String(r.id), code };
+  } catch (e) {
+    if (e?.status && e.message) throw new ErreurAchat(e.status, e.message);
+    throw e;
+  }
 };
 
 const verrouiller = async (tenantId, fid, transaction, sens = 'fournisseur') => {
@@ -620,6 +781,10 @@ const modifier = async ({ tenantId, userId, id: idBrut, body, sens = 'fournisseu
   const fid = id(idBrut, 'Facture');
   const f = await verrouiller(tenantId, fid, transaction, sens);
   if (!['brouillon', 'a_valider'].includes(f.statut)) throw new ErreurAchat(409, 'Une facture validée ou annulée ne se modifie plus.');
+  if (registre && !piece && !f.fichier_chemin && !body?.extraction_id
+      && !(await Q('SELECT 1 FROM fin_extractions WHERE facture_id = :fid', { fid }, { transaction })).length) {
+    throw new ErreurAchat(400, 'Joignez la facture du fournisseur (PDF ou photo) : la pièce jointe est obligatoire.');
+  }
   // Modifier une facture soumise la ramène au brouillon (le validateur doit revoir la nouvelle version).
   if (f.statut === 'a_valider') await X(`UPDATE fin_factures SET statut = 'brouillon' WHERE id = :fid`, { fid }, { transaction });
   const s = await lireSaisie(tenantId, { ...body, type: f.type, facture_origine_id: body.facture_origine_id ?? f.facture_origine_id }, transaction, sensDe(sens));
@@ -633,6 +798,7 @@ const modifier = async ({ tenantId, userId, id: idBrut, body, sens = 'fournisseu
     categorieId: s.cat.id, activiteId: s.activiteId, objet: s.objet, observations: s.observations,
     ht: mt(s.ht), tva: mt(s.tva), ttc: mt(s.ttc) }, { transaction });
   await ecrireLignes(transaction, tenantId, fid, s.lignes);
+  if (registre) await ecrireAutresTaxes(transaction, tenantId, fid, s.autresTaxes || []);
   // Registre des achats (090) : un brouillon d'avant, une fois corrigé, est enregistré.
   if (registre) {
     await enregistrerPiece(transaction, tenantId, fid, piece);
@@ -773,7 +939,7 @@ const compteTaxe = (taxes, taxeId, typeAchat, sens = 'fournisseur') => {
 
 // Lignes d'écriture d'une facture : achat = D charges, D taxe / C tiers ; vente = l'inverse
 // (D tiers / C produits, C taxe). Un avoir inverse encore.
-const lignesEcriture = async (transaction, tenantId, { type, typeAchat, compteTiers, tiersId, activiteId, echeance, libelle, lignes, sens = 'fournisseur' }) => {
+const lignesEcriture = async (transaction, tenantId, { type, typeAchat, compteTiers, tiersId, activiteId, echeance, libelle, lignes, sens = 'fournisseur', autres = [] }) => {
   const taxes = await comptesTaxes(tenantId, transaction);
   const out = [];
   let ttc = 0;
@@ -781,6 +947,13 @@ const lignesEcriture = async (transaction, tenantId, { type, typeAchat, compteTi
     out.push({ compte: l.compte, debit: l.ht, credit: 0, tiers_id: null, activite_id: l.activite_id || activiteId || null, libelle });
     if (l.taxe > 0) out.push({ compte: compteTaxe(taxes, l.taxe_id, typeAchat, sens), debit: l.taxe, credit: 0, tiers_id: null, activite_id: null, libelle });
     ttc += l.ht + l.taxe;
+  }
+  // 092 : autres taxes — ajoutée : D compte de la taxe ; retenue : C compte de la taxe (dette envers l'État).
+  for (const t of autres) {
+    const x = taxes.get(String(t.taxe_id));
+    const compte = t.sens === 'retenue' ? (x?.collecte || compteTaxe(taxes, t.taxe_id, typeAchat, sens)) : compteTaxe(taxes, t.taxe_id, typeAchat, sens);
+    out.push({ compte, debit: t.sens === 'retenue' ? 0 : t.montant, credit: t.sens === 'retenue' ? t.montant : 0, tiers_id: null, activite_id: null, libelle });
+    ttc += t.sens === 'retenue' ? -t.montant : t.montant;
   }
   out.push({ compte: compteTiers, debit: 0, credit: ttc, tiers_id: String(tiersId), activite_id: null, libelle, echeance });
   if ((type === 'avoir') !== (sens === 'client')) for (const l of out) [l.debit, l.credit] = [l.credit, l.debit];
@@ -830,7 +1003,9 @@ const validerDans = async (transaction, { tenantId, userId, fid, sens, identite 
     const lignes = (await Q('SELECT * FROM fin_facture_lignes WHERE facture_id = :fid ORDER BY ordre, id', { fid }, { transaction }))
       .map((l) => ({ compte: l.compte, ht: cts(l.montant_ht), taxe: cts(l.montant_taxe), taxe_id: l.taxe_id, activite_id: l.activite_id }));
     if (!lignes.length) throw new ErreurAchat(400, 'La facture n\'a pas de ligne.');
-    const ttc = lignes.reduce((t, l) => t + l.ht + l.taxe, 0);
+    const autres = (await Q('SELECT taxe_id, montant, sens FROM fin_facture_taxes WHERE facture_id = :fid ORDER BY ordre, id', { fid }, { transaction }))
+      .map((t) => ({ taxe_id: t.taxe_id, montant: cts(t.montant), sens: t.sens }));
+    const ttc = lignes.reduce((t, l) => t + l.ht + l.taxe, 0) + autres.reduce((t, x) => t + (x.sens === 'retenue' ? -x.montant : x.montant), 0);
     if (ttc !== cts(f.total_ttc)) throw new ErreurAchat(409, 'Total incohérent avec les lignes : rouvrez la facture et enregistrez-la à nouveau.');
     const dateIso = String(f.date_facture instanceof Date ? f.date_facture.toISOString() : f.date_facture).slice(0, 10);
     if (f.type === 'avoir') {
@@ -850,7 +1025,7 @@ const validerDans = async (transaction, { tenantId, userId, fid, sens, identite 
       : `${f.type === 'avoir' ? 'Avoir' : 'Facture'} ${tiers.nom} n° ${f.reference}`;
     const journal = await journalDe(tenantId, P.journal, P.journalCode, P.libelleJournal, transaction);
     const lEcr = await lignesEcriture(transaction, tenantId, { type: f.type, typeAchat: cat.type_achat, compteTiers, tiersId: f.tiers_id,
-      activiteId: f.activite_id, echeance: f.date_echeance, libelle, lignes, sens });
+      activiteId: f.activite_id, echeance: f.date_echeance, libelle, lignes, sens, autres });
     await X(`UPDATE fin_factures SET statut = 'validee', numero = :numero, compte_tiers = :compteTiers, valide_par = :userId, valide_le = NOW(),
                                      identite_emetteur = CAST(:identite AS jsonb)
               WHERE id = :fid`, { numero, compteTiers, userId, fid, identite }, { transaction });
@@ -889,6 +1064,12 @@ const annulerSansSync = ({ tenantId, userId, id: idBrut, body, sens = 'fournisse
   await X(`UPDATE fin_factures SET statut = 'annulee', annule_par = :userId, annule_le = NOW(), motif_annulation = :motif WHERE id = :fid`,
     { userId, motif, fid }, { transaction });
   const [, meta] = await X(`DELETE FROM fin_reglement_affectations WHERE facture_type = 'fin' AND facture_id = :fid`, { fid }, { transaction });
+  // 092 : un avoir reçu annulé rend sa demande d'avoir de nouveau en attente ;
+  // une facture annulée abandonne ses demandes d'avoir en attente.
+  await X(`UPDATE fin_demandes_avoir SET statut = 'en_attente', avoir_id = NULL, traite_par = NULL, traite_le = NULL
+            WHERE avoir_id = :fid AND statut = 'recue'`, { fid }, { transaction });
+  await X(`UPDATE fin_demandes_avoir SET statut = 'abandonnee', motif_abandon = :m, traite_par = :userId, traite_le = NOW()
+            WHERE facture_id = :fid AND statut = 'en_attente'`, { fid, userId, m: `Facture annulée : ${motif}`.slice(0, 500) }, { transaction });
   // 090 : les paiements autorisés et pas encore payés tombent avec la facture. La pièce lue reste
   // attachée à la facture annulée (trace) ; elle peut être redéposée pour la facture corrigée.
   await X(`UPDATE fin_ordres_paiement SET statut = 'annule', traite_par = :userId, traite_le = NOW(), motif = :m
@@ -1182,14 +1363,31 @@ const proposerHorsCaisse = async ({ tenantId, userId, role, body }) => {
     if (f?.sens !== 'fournisseur') throw new ErreurAchat(400, 'Le règlement par un tiers payeur concerne les factures fournisseurs.');
     if (f.tiers_id && String(f.tiers_id) === String(tiers)) throw new ErreurAchat(400, 'Le tiers payeur est une autre personne que le fournisseur.');
   }
+  // 092 : paiement par un tiers — pièce jointe (facultative ici) ; jamais plus que le reste
+  // à payer, paiements déjà autorisés et montants réclamés en demande d'avoir déduits.
+  const piece = lirePiece(body);
   const r = await enTransaction(async (transaction) => {
+    if (tiersPayeur) {
+      const [{ reste, att, ret }] = await Q(`SELECT fin_facture_reste(:type, :fid) AS reste, fin_facture_retenu(:type, :fid) AS ret,
+          (SELECT coalesce(sum(montant), 0) FROM fin_ordres_paiement WHERE facture_type = :type AND facture_id = :fid AND statut = 'en_attente') AS att`,
+      { type, fid }, { transaction });
+      const dispo = cts(reste) - cts(att) - cts(ret);
+      if (cts(nombre(body?.montant, 'Montant', { min: 0.01 })) > dispo) {
+        throw new ErreurAchat(409, `Le paiement dépasse ce qui reste à payer (${mt(Math.max(dispo, 0))}, paiements autorisés et avoirs réclamés déduits).`);
+      }
+    }
+    // La pièce est rangée sous l'identifiant du règlement, réservé d'avance (la ligne ne se modifie plus).
+    const [{ hid }] = await Q(`SELECT nextval(pg_get_serial_sequence('fin_reglements_hors_caisse', 'id')) AS hid`, {}, { transaction });
+    const chemin = piece ? await pv.enregistrer(tenantId, 'hors_caisse', hid, piece) : null;
     const [[h]] = await X(
-      `INSERT INTO fin_reglements_hors_caisse (tenant_id, facture_type, facture_id, date_reglement, montant, compte, tiers_id, motif, propose_par, nature, reference)
-       VALUES (:tenantId, :type, :fid, :d, :montant, :compte, :tiers, :motif, :userId, :nature, :reference) RETURNING id`,
-      { tenantId, type, fid, d: date(body?.date, 'Date', { obligatoire: true }), montant: nombre(body?.montant, 'Montant', { min: 0.01 }).toFixed(2),
+      `INSERT INTO fin_reglements_hors_caisse (id, tenant_id, facture_type, facture_id, date_reglement, montant, compte, tiers_id, motif, propose_par, nature, reference,
+                                               fichier_chemin, fichier_nom, fichier_mime, fichier_sha256)
+       VALUES (:hid, :tenantId, :type, :fid, :d, :montant, :compte, :tiers, :motif, :userId, :nature, :reference, :chemin, :fnom, :fmime, :fsha) RETURNING id`,
+      { hid, tenantId, type, fid, d: date(body?.date, 'Date', { obligatoire: true }), montant: nombre(body?.montant, 'Montant', { min: 0.01 }).toFixed(2),
         compte: texte(body?.compte, 20, tiersPayeur ? 'Compte du tiers payeur' : 'Compte de contrepartie', { obligatoire: true }), tiers,
         motif: texte(body?.motif, 500, 'Motif', { obligatoire: !tiersPayeur }) || 'Règlement direct par le tiers payeur', userId,
-        nature: tiersPayeur ? 'tiers_payeur' : 'hors_caisse', reference: texte(body?.reference, 100, 'Référence du paiement') }, { transaction });
+        nature: tiersPayeur ? 'tiers_payeur' : 'hors_caisse', reference: texte(body?.reference, 100, 'Référence du paiement'),
+        chemin, fnom: piece?.nom || null, fmime: piece?.mime || null, fsha: piece?.sha256 || null }, { transaction });
     return { id: String(h.id), statut: 'propose' };
   });
   // Le directeur qui propose peut valider dans la foulée.
@@ -1262,7 +1460,7 @@ const horsCaisseEnAttente = (tenantId) => Q(
     WHERE h.tenant_id = :tenantId AND h.statut = 'propose' ORDER BY h.propose_le`, { tenantId });
 
 module.exports = {
-  ErreurAchat, traduire, MOTIFS_RECLAMATION, referentiels, lister, lire, piece, creer, modifier, supprimer, soumettre, renvoyer, valider, annuler,
+  ErreurAchat, traduire, pieceHorsCaisse, paiementsTiers, MOTIFS_RECLAMATION, MOTIFS_DEMANDE_AVOIR, demanderAvoir, abandonnerDemande, listerDemandes, creerCategorie, referentiels, lister, lire, piece, creer, modifier, supprimer, soumettre, renvoyer, valider, annuler,
   imputer, synchroniserCommercial, reglerParCaisse, retirerReglement, sortiesDisponibles, facturesOuvertes, echeancier,
   emettreProforma, transformerProforma, payer, proposerHorsCaisse, deciderHorsCaisse, retirerHorsCaisse, horsCaisseEnAttente,
   calculLigne, SENS,

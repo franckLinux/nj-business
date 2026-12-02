@@ -95,15 +95,19 @@ const aAutoriser = async ({ tenantId, role }) => {
     `SELECT facture_type || '-' || facture_id AS cle, sum(montant) AS montant, count(*)::int AS n
        FROM fin_ordres_paiement WHERE tenant_id = :tenantId AND statut = 'en_attente' GROUP BY 1`, { tenantId }))
     .map((r) => [r.cle, r]));
+  // 092 : montant réclamé en demande d'avoir, retenu sur le paiement tant que l'avoir n'est pas reçu.
+  const retenus = new Map((await Q(`SELECT 'fin-' || facture_id AS cle, sum(montant) AS montant FROM fin_demandes_avoir
+                                     WHERE tenant_id = :tenantId AND statut = 'en_attente' GROUP BY facture_id`, { tenantId })).map((r) => [r.cle, r.montant]));
   const factures = ouvertes.map((f) => {
     const a = attente.get(`${f.origine}-${f.id}`);
     const autorise = a ? cts(a.montant) : 0;
-    return { ...f, autorise: mt(autorise), ordres_en_attente: a ? a.n : 0, a_autoriser: mt(Math.max(cts(f.reste) - autorise, 0)) };
+    const retenu = cts(retenus.get(`${f.origine}-${f.id}`) || 0);
+    return { ...f, autorise: mt(autorise), retenu: mt(retenu), ordres_en_attente: a ? a.n : 0, a_autoriser: mt(Math.max(cts(f.reste) - autorise - retenu, 0)) };
   });
   return {
     peut_autoriser: directeur(role), factures,
     totaux: { reste: mt(factures.reduce((t, f) => t + cts(f.reste), 0)), autorise: mt(factures.reduce((t, f) => t + cts(f.autorise), 0)),
-      a_autoriser: mt(factures.reduce((t, f) => t + cts(f.a_autoriser), 0)) },
+      retenu: mt(factures.reduce((t, f) => t + cts(f.retenu), 0)), a_autoriser: mt(factures.reduce((t, f) => t + cts(f.a_autoriser), 0)) },
   };
 };
 
@@ -116,9 +120,10 @@ const autoriser = async ({ tenantId, userId, role, body }) => {
     let montant;
     if (body?.montant === undefined || body?.montant === null || body?.montant === '') {
       const [{ reste }] = await Q('SELECT fin_facture_reste(:type, :fid) AS reste', { type, fid }, t);
-      const [{ att }] = await Q(`SELECT coalesce(sum(montant), 0) AS att FROM fin_ordres_paiement
+      const [{ att, ret }] = await Q(`SELECT coalesce(sum(montant), 0) AS att, fin_facture_retenu(:type, :fid) AS ret FROM fin_ordres_paiement
                                   WHERE facture_type = :type AND facture_id = :fid AND statut = 'en_attente'`, { type, fid }, t);
-      montant = Math.max(cts(reste) - cts(att), 0);
+      // 092 : le montant réclamé en demande d'avoir reste retenu.
+      montant = Math.max(cts(reste) - cts(att) - cts(ret), 0);
       if (montant <= 0) throw err(409, 'Rien à autoriser : la facture est réglée ou son reste est déjà autorisé.', 'ORDRE_PLAFOND');
     } else {
       const n = Number(String(body.montant).replace(/\s/g, '').replace(',', '.'));
@@ -286,70 +291,26 @@ const bonPdf = async (tenantId, id) => {
 };
 
 // ── Dettes fournisseurs : total, par fournisseur, factures non payées ───────
-// Règlements d'une liste de factures fournisseurs : sorties de caisse ou de banque non
-// annulées, et règlements hors caisse validés (tiers payeur, compensation…).
-const reglementsDe = async (tenantId) => {
-  const rows = await Q(
-    `SELECT a.facture_type || '-' || a.facture_id AS cle, a.montant, j.date::text AS date, jo.code || '-' || j.numero AS piece,
-            'caisse' AS mode, coalesce(nullif(j.objet, ''), j.intitule) AS libelle
-       FROM fin_reglement_affectations a JOIN journal j ON j.id = a.mouvement_id JOIN journaux jo ON jo.id = j.journal_id
-      WHERE a.tenant_id = :tenantId AND j.annule_par_id IS NULL
-     UNION ALL
-     SELECT h.facture_type || '-' || h.facture_id, h.montant, h.date_reglement::text, h.compte,
-            h.nature, coalesce(nullif(h.reference, ''), h.motif)
-       FROM fin_reglements_hors_caisse h WHERE h.tenant_id = :tenantId AND h.statut = 'valide'
-      ORDER BY 3, 4`, { tenantId });
-  const parFacture = new Map();
-  for (const r of rows) {
-    if (!parFacture.has(r.cle)) parFacture.set(r.cle, []);
-    parFacture.get(r.cle).push({ date: r.date, piece: r.piece, montant: r.montant, libelle: r.libelle,
-      mode: r.mode === 'caisse' ? 'Caisse / banque' : r.mode === 'tiers_payeur' ? 'Tiers payeur' : 'Hors caisse' });
-  }
-  return parFacture;
-};
-
-// ── Dettes fournisseurs : total, par fournisseur, factures non payées et payées ──
-// Les factures non payées sont toutes reprises (la dette n'a pas de période) ; les
-// factures déjà payées sont celles datées dans la période choisie (année en cours par défaut).
-const dettes = async ({ tenantId, query = {} }) => {
-  const ISO = /^\d{4}-\d{2}-\d{2}$/;
-  const an = new Date().getFullYear();
-  const du = ISO.test(String(query.du || '')) ? query.du : `${an}-01-01`;
-  const au = ISO.test(String(query.au || '')) ? query.au : `${an}-12-31`;
+// ── Dettes fournisseurs : total, par fournisseur, factures non payées ───────
+// (01/12/2026, Franck : les dettes seulement, sans le détail de ce qui est payé.)
+const dettes = async ({ tenantId }) => {
   const { factures, totaux } = await aAutoriser({ tenantId, role: null });
-  const { factures: periode } = await achats.lister(tenantId, { du, au });
-  const payees = periode.filter((f) => f.type === 'facture' && f.statut === 'validee' && f.impute && f.reste !== null && cts(f.reste) <= 0);
-  const reglements = await reglementsDe(tenantId);
   const jour = new Date().toISOString().slice(0, 10);
   const parTiers = new Map();
-  const groupe = (f) => {
-    if (!parTiers.has(f.tiers_id)) {
-      parTiers.set(f.tiers_id, { tiers_id: f.tiers_id, tiers_nom: f.tiers_nom, nombre: 0, total_ttc: 0, reste: 0, echu: 0, autorise: 0,
-        nombre_payees: 0, paye_periode: 0, factures: [], payees: [] });
-    }
-    return parTiers.get(f.tiers_id);
-  };
-  const ligne = (f) => ({ origine: f.origine, id: f.id, numero: f.numero, reference: f.reference, date_facture: f.date_facture, date_echeance: f.date_echeance,
-    objet: f.objet, categorie: f.categorie, total_ttc: f.total_ttc, paye: mt(cts(f.total_ttc) - Math.max(cts(f.reste), 0)), reste: f.reste,
-    reglements: reglements.get(`${f.origine}-${f.id}`) || [] });
   for (const f of factures) {
-    const g = groupe(f);
+    if (!parTiers.has(f.tiers_id)) parTiers.set(f.tiers_id, { tiers_id: f.tiers_id, tiers_nom: f.tiers_nom, nombre: 0, reste: 0, echu: 0, autorise: 0, retenu: 0, factures: [] });
+    const g = parTiers.get(f.tiers_id);
     g.nombre += 1;
-    g.total_ttc += cts(f.total_ttc); g.reste += cts(f.reste); g.autorise += cts(f.autorise);
+    g.reste += cts(f.reste); g.autorise += cts(f.autorise); g.retenu += cts(f.retenu);
     if (f.date_echeance && f.date_echeance < jour) g.echu += cts(f.reste);
-    g.factures.push({ ...ligne(f), autorise: f.autorise, echue: f.echue, jours_retard: f.jours_retard });
-  }
-  for (const f of payees) {
-    const g = groupe(f);
-    const l = ligne(f);
-    g.nombre_payees += 1; g.paye_periode += cts(l.paye);
-    g.payees.push({ ...l, paye_le: l.reglements.length ? l.reglements[l.reglements.length - 1].date : null });
+    g.factures.push({ origine: f.origine, id: f.id, numero: f.numero, reference: f.reference, date_facture: f.date_facture, date_echeance: f.date_echeance,
+      objet: f.objet, total_ttc: f.total_ttc, reste: f.reste, autorise: f.autorise, retenu: f.retenu, echue: f.echue, jours_retard: f.jours_retard });
   }
   const fournisseurs = [...parTiers.values()]
-    .map((g) => ({ ...g, total_ttc: mt(g.total_ttc), reste: mt(g.reste), echu: mt(g.echu), autorise: mt(g.autorise), paye_periode: mt(g.paye_periode) }))
-    .sort((a, b) => cts(b.reste) - cts(a.reste) || a.tiers_nom.localeCompare(b.tiers_nom));
-  return { au: jour, periode: { du, au }, total: totaux.reste, echu: mt(fournisseurs.reduce((t, g) => t + cts(g.echu), 0)), autorise: totaux.autorise,
-    nombre_factures: factures.length, nombre_payees: payees.length, paye_periode: mt(fournisseurs.reduce((t, g) => t + cts(g.paye_periode), 0)), fournisseurs };
+    .map((g) => ({ ...g, reste: mt(g.reste), echu: mt(g.echu), autorise: mt(g.autorise), retenu: mt(g.retenu) }))
+    .sort((a, b) => cts(b.reste) - cts(a.reste));
+  return { au: jour, total: totaux.reste, echu: mt(fournisseurs.reduce((t, g) => t + cts(g.echu), 0)), autorise: totaux.autorise,
+    retenu: totaux.retenu, nombre_factures: factures.length, fournisseurs };
 };
 
 module.exports = { traduire, aAutoriser, autoriser, retirer, refuser, lister, compter, pourFacture, lienCaisse, relierMouvement, payer, bonPdf, dettes };

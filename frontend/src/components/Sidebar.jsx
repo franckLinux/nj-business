@@ -128,13 +128,6 @@ export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open 
             Import et lecture automatique
           </NavLink>
           )}
-          {/* 090 : registre des achats — le directeur autorise le paiement, la caisse paie. */}
-          {voit('/finance/achats/autorisations') && (
-          <NavLink to="/finance/achats/autorisations" className={subClass}>
-            <svg viewBox="0 0 24 24"><polyline points="9 11 12 14 22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></svg>
-            Factures à autoriser
-          </NavLink>
-          )}
           <NavLink to="/finance/achats/echeancier" className={subClass}>
             <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" /><line x1="16" y1="2" x2="16" y2="6" /><line x1="8" y1="2" x2="8" y2="6" /><line x1="3" y1="10" x2="21" y2="10" /></svg>
             Échéancier fournisseurs
@@ -143,6 +136,19 @@ export default function Sidebar({ badgeAttente = 0, badgeDepassements = 0, open 
           <NavLink to="/finance/dettes" className={subClass}>
             <svg viewBox="0 0 24 24"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6" /><polyline points="17 18 23 18 23 12" /></svg>
             Dettes fournisseurs
+          </NavLink>
+          )}
+          {/* 090 / 092 : autorisation de paiement (directeur), puis paiement par un tiers (directeur seul), en dernier. */}
+          {voit('/finance/achats/autorisations') && (
+          <NavLink to="/finance/achats/autorisations" className={subClass}>
+            <svg viewBox="0 0 24 24"><polyline points="9 11 12 14 22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></svg>
+            Autorisation de paiement
+          </NavLink>
+          )}
+          {voit('/finance/achats/autorisations') && user?.role === 'directeur' && (
+          <NavLink to="/finance/achats/paiement-tiers" className={subClass}>
+            <svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></svg>
+            Paiement par un tiers
           </NavLink>
           )}
         </NavGroup>

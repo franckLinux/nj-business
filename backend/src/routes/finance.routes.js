@@ -50,6 +50,12 @@ router.get   ('/achats/sorties-disponibles',  ...AFFECTER, c.getSorties);
 // la caisse paie (saisie en caisse) ; dettes fournisseurs détaillées par facture.
 const CAISSE_OU_ACHATS = [authGuard, tenantGuard, requireAnyPermission('finance.achats.voir', 'journal.create')];
 router.get   ('/achats/a-autoriser',          ...VOIR_ACHATS, c.getAAutoriser);
+router.post  ('/achats/categories',           ...P('finance.achats.saisir'), c.postAchatCategorie);
+router.get   ('/achats/demandes-avoir',       ...VOIR_ACHATS, c.getDemandesAvoir);
+router.get   ('/achats/paiements-tiers',      ...VOIR_ACHATS, c.getPaiementsTiers);
+router.post  ('/achats/fin/:id/demande-avoir', ...P('finance.achats.saisir'), c.postDemandeAvoir);
+router.post  ('/achats/demandes-avoir/:id/abandonner', ...VOIR_ACHATS, c.postDemandeAbandon);
+router.get   ('/achats/hors-caisse/:id/piece', ...VOIR_ACHATS, c.getHorsCaissePiece);
 router.get   ('/achats/dettes',               authGuard, tenantGuard, requireAnyPermission('finance.achats.voir', 'finance.tiers.voir'), c.getDettesFourn);
 router.get   ('/achats/fin/:id/piece',        ...VOIR_ACHATS, c.getAchatPiece);
 router.get   ('/ordres-paiement',             ...CAISSE_OU_ACHATS, c.getOrdres);

@@ -106,7 +106,7 @@ module.exports = {
   },
   // Registre des achats (090) : autorisation de paiement par le directeur, paiement par la caisse.
   getAAutoriser:    action('factures à autoriser', (req) => ordres.aAutoriser(ctx(req))),
-  getDettesFourn:   action('dettes fournisseurs', (req) => ordres.dettes({ ...ctx(req), query: req.query })),
+  getDettesFourn:   action('dettes fournisseurs', (req) => ordres.dettes(ctx(req))),
   getOrdres:        action('paiements autorisés', (req) => ordres.lister({ ...ctx(req), query: req.query })),
   getOrdresCount:   action('paiements autorisés', (req) => ordres.compter(req.tenantId)),
   postOrdre:        action('autorisation de paiement', (req) => ordres.autoriser(ctx(req)), 201),
@@ -131,6 +131,22 @@ module.exports = {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       return res.sendFile(f.chemin, (err) => { if (err && !res.headersSent) repondre(res, err, 'pièce de facture'); else if (err) console.error('[NJ FINANCE] envoi de pièce :', err.message); });
     } catch (err) { return repondre(res, err, 'pièce de facture'); }
+  },
+  // 092 : catégorie créée depuis la facture, demandes d'avoir, pièce du paiement par un tiers.
+  postAchatCategorie:   action('catégorie d\'achat', (req) => achats.creerCategorie(ctx(req)), 201),
+  postDemandeAvoir:     action('demande d\'avoir', (req) => achats.demanderAvoir({ ...ctx(req), id: req.params.id }), 201),
+  postDemandeAbandon:   action('abandon de demande d\'avoir', (req) => achats.abandonnerDemande({ ...ctx(req), id: req.params.id })),
+  getPaiementsTiers:    action('paiements par un tiers', (req) => achats.paiementsTiers(req.tenantId)),
+  getDemandesAvoir:     action('demandes d\'avoir', (req) => achats.listerDemandes(req.tenantId, req.query)),
+  getHorsCaissePiece: async (req, res) => {
+    try {
+      const f = await achats.pieceHorsCaisse(req.tenantId, req.params.id);
+      res.setHeader('Content-Type', f.mime);
+      res.setHeader('Content-Disposition', `inline; filename="${f.nom.replace(/[^\w.\- ()]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(f.nom)}`);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.sendFile(f.chemin, (err) => { if (err && !res.headersSent) repondre(res, err, 'pièce du règlement'); else if (err) console.error('[NJ FINANCE] envoi de pièce :', err.message); });
+    } catch (err) { return repondre(res, err, 'pièce du règlement'); }
   },
   // Lot F7 : import et lecture automatique des factures fournisseurs.
   postExtraction:      action('dépôt de facture à lire', async (req) => extractions.deposer(ctx(req)), 202),
